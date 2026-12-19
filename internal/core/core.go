@@ -704,6 +704,25 @@ func (s *Service) StopStream(ctx context.Context, accountID, streamID string) (*
 		return nil, err
 	}
 	if err := s.apiFor(token).End(ctx, target); err != nil {
+		var ae *apperr.Error
+		if errors.As(err, &ae) && ae.Code == apperr.CodeNotFound {
+			changed := false
+			if account.Live != nil && account.Live.StreamID == target {
+				if _, clearErr := s.Store.UpdateAccount(accountID, func(a *store.Account) error {
+					a.Live = nil
+					return nil
+				}); clearErr != nil {
+					return nil, clearErr
+				}
+				changed = true
+			}
+			return &StopOutcome{
+				AccountID:      account.ID,
+				StreamID:       target,
+				Changed:        changed,
+				AlreadyStopped: true,
+			}, nil
+		}
 		return nil, err
 	}
 	if account.Live != nil && account.Live.StreamID == target {

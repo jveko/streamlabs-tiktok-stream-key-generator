@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -111,7 +112,14 @@ func (c *Client) Info(ctx context.Context) (*Info, error) {
 		return nil, malformedResponseError()
 	}
 	if resp.Success != nil && !*resp.Success {
-		msg := c.sanitizeMessage(parseUpstream(trimmed).message)
+		parsed := parseUpstream(trimmed)
+		msg := c.sanitizeMessage(parsed.message)
+		if isEligibilityCode(parsed.code) {
+			if msg == "" {
+				msg = "TikTok live access is not authorized"
+			}
+			return nil, &apperr.Error{Code: apperr.CodeEligibilityDenied, Message: msg}
+		}
 		if msg == "" {
 			msg = "Streamlabs account is not linked to TikTok"
 		}
@@ -303,12 +311,12 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes+1))
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
-			return 0, nil, &apperr.Error{Code: apperr.CodeNetwork, Message: "Streamlabs request canceled"}
+			return 0, nil, &apperr.Error{Code: apperr.CodeNetwork, Message: "Streamlabs request canceled", Cause: err}
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, &apperr.Error{Code: apperr.CodeTimeout, Message: "Streamlabs request timed out", Retryable: true}
+			return 0, nil, &apperr.Error{Code: apperr.CodeTimeout, Message: "Streamlabs request timed out", Retryable: true, Cause: err}
 		}
-		return 0, nil, &apperr.Error{Code: apperr.CodeNetwork, Message: "failed to read Streamlabs response", Retryable: true}
+		return 0, nil, &apperr.Error{Code: apperr.CodeNetwork, Message: "failed to read Streamlabs response", Retryable: true, Cause: err}
 	}
 	if len(data) > maxResponseBodyBytes {
 		return 0, nil, apperr.New(apperr.CodeUpstream, "Streamlabs response is too large")
@@ -319,14 +327,15 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 func (c *Client) transportError(err error) *apperr.Error {
 	switch {
 	case errors.Is(err, context.Canceled):
-		return &apperr.Error{Code: apperr.CodeNetwork, Message: "Streamlabs request canceled"}
+		return &apperr.Error{Code: apperr.CodeNetwork, Message: "Streamlabs request canceled", Cause: err}
 	case errors.Is(err, context.DeadlineExceeded):
-		return &apperr.Error{Code: apperr.CodeTimeout, Message: "Streamlabs request timed out", Retryable: true}
+		return &apperr.Error{Code: apperr.CodeTimeout, Message: "Streamlabs request timed out", Retryable: true, Cause: err}
 	default:
 		return &apperr.Error{
 			Code:      apperr.CodeNetwork,
 			Message:   c.sanitizeMessage("network error: " + err.Error()),
 			Retryable: true,
+			Cause:     err,
 		}
 	}
 }
@@ -432,8 +441,16 @@ func isEligibilityCode(code string) bool {
 	return false
 }
 
+func isNotFoundCode(code string) bool {
+	switch normalizeCode(code) {
+	case "stream_not_found", "not_found":
+		return true
+	}
+	return false
+}
+
 func isSpecialErrorCode(code string) bool {
-	return isAlreadyLiveCode(code) || isEligibilityCode(code)
+	return isAlreadyLiveCode(code) || isEligibilityCode(code) || isNotFoundCode(code)
 }
 
 func (c *Client) errorForStatus(status int, body []byte) *apperr.Error {
@@ -450,6 +467,12 @@ func (c *Client) errorForStatus(status int, body []byte) *apperr.Error {
 			msg = "TikTok live access is not authorized"
 		}
 		return &apperr.Error{Code: apperr.CodeEligibilityDenied, Message: msg}
+	}
+	if isNotFoundCode(parsed.code) || status == http.StatusNotFound {
+		if msg == "" {
+			msg = "Streamlabs resource not found"
+		}
+		return &apperr.Error{Code: apperr.CodeNotFound, Message: msg}
 	}
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
@@ -470,17 +493,31 @@ func (c *Client) errorForStatus(status int, body []byte) *apperr.Error {
 }
 
 func (c *Client) sanitizeMessage(msg string) string {
+	msg = strings.TrimSpace(msg)
 	if c != nil {
-		if raw := c.Token; raw != "" {
-			msg = strings.ReplaceAll(msg, raw, "[redacted]")
+		raw := c.Token
+		if trimmed := strings.TrimSpace(raw); trimmed != "" && trimmed != raw {
+			msg = redactTokenFold(msg, trimmed)
 		}
-		if token := strings.TrimSpace(c.Token); token != "" {
-			msg = strings.ReplaceAll(msg, token, "[redacted]")
+		if raw != "" {
+			msg = redactTokenFold(msg, raw)
 		}
 	}
-	msg = strings.TrimSpace(msg)
 	if utf8.RuneCountInString(msg) > maxErrorMessageRunes {
 		msg = string([]rune(msg)[:maxErrorMessageRunes])
 	}
 	return msg
+}
+
+const minRedactedTokenRunes = 4
+
+func redactTokenFold(msg, token string) string {
+	if utf8.RuneCountInString(token) < minRedactedTokenRunes {
+		return msg
+	}
+	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(token))
+	if err != nil {
+		return msg
+	}
+	return re.ReplaceAllString(msg, "[redacted]")
 }

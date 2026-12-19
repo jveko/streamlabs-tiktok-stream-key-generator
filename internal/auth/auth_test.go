@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -675,13 +676,16 @@ func TestLoginEndToEnd(t *testing.T) {
 	defer srv.Close()
 
 	var onURLCount, browserCount atomic.Int32
+	var browserURLMu sync.Mutex
 	var browserURL string
 	cfg := Config{
 		BaseURL: srv.URL,
 		HTTP:    srv.Client(),
 		OpenBrowser: func(rawURL string) error {
 			browserCount.Add(1)
+			browserURLMu.Lock()
 			browserURL = rawURL
+			browserURLMu.Unlock()
 			u, err := url.Parse(rawURL)
 			if err != nil {
 				return err
@@ -718,8 +722,11 @@ func TestLoginEndToEnd(t *testing.T) {
 	if browserCount.Load() != 1 {
 		t.Errorf("OpenBrowser calls = %d, want 1", browserCount.Load())
 	}
-	if browserURL != authURL {
-		t.Errorf("browser URL %q != OnURL %q", browserURL, authURL)
+	browserURLMu.Lock()
+	gotBrowserURL := browserURL
+	browserURLMu.Unlock()
+	if gotBrowserURL != authURL {
+		t.Errorf("browser URL %q != OnURL %q", gotBrowserURL, authURL)
 	}
 	if exchangeCalls.Load() != 1 {
 		t.Errorf("exchange calls = %d, want 1", exchangeCalls.Load())
@@ -801,6 +808,30 @@ func TestLoginTimeout(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("Login timeout took too long: %v", elapsed)
+	}
+}
+
+func TestLoginTimeoutDuringBrowserLaunch(t *testing.T) {
+	var launched atomic.Bool
+	cfg := Config{
+		OpenBrowser: func(string) error {
+			launched.Store(true)
+			time.Sleep(600 * time.Millisecond)
+			return nil
+		},
+	}
+	start := time.Now()
+	res, err := Login(context.Background(), cfg, LoginOptions{Timeout: 150 * time.Millisecond})
+	if res != nil {
+		t.Fatalf("result = %+v, want nil", res)
+	}
+	requireAppErr(t, err, apperr.CodeTimeout)
+	elapsed := time.Since(start)
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("Login waited %v for blocking OpenBrowser; want prompt timeout", elapsed)
+	}
+	if !launched.Load() {
+		t.Error("OpenBrowser was not launched")
 	}
 }
 

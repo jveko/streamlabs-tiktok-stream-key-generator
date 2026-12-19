@@ -190,7 +190,23 @@ func Open(dir string, opts ...Option) (*Store, error) {
 			return nil, storeErr("cannot secure store directory", err)
 		}
 	}
+	tightenFilePerms(filepath.Join(dir, "accounts"), ".json")
+	tightenFilePerms(filepath.Join(dir, "tokens"), ".token")
 	return s, nil
+}
+
+// tightenFilePerms best-effort restricts existing files with suffix to 0600.
+func tightenFilePerms(dir, suffix string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), suffix) {
+			continue
+		}
+		_ = os.Chmod(filepath.Join(dir, e.Name()), 0o600)
+	}
 }
 
 // Dir returns the store's root directory.
@@ -321,13 +337,12 @@ func marshalJSON(v any) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-// ListAccounts returns all accounts sorted by ID.
+// ListAccounts returns all readable accounts sorted by ID. Unreadable or
+// corrupt account files are skipped so one bad file cannot hide the rest. The
+// file name (without .json) is authoritative for the account ID.
 func (s *Store) ListAccounts() ([]Account, error) {
 	entries, err := os.ReadDir(s.accountsDir())
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return []Account{}, nil
-		}
 		return nil, storeErr("cannot list accounts", err)
 	}
 	accounts := make([]Account, 0, len(entries))
@@ -338,15 +353,14 @@ func (s *Store) ListAccounts() ([]Account, error) {
 		path := filepath.Join(s.accountsDir(), e.Name())
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, storeErr("cannot read account", err)
+			continue
 		}
+		_ = os.Chmod(path, 0o600)
 		var a Account
 		if err := json.Unmarshal(data, &a); err != nil {
-			return nil, storeErr("cannot parse account", err)
+			continue
 		}
-		if a.ID == "" {
-			a.ID = strings.TrimSuffix(e.Name(), ".json")
-		}
+		a.ID = strings.TrimSuffix(e.Name(), ".json")
 		accounts = append(accounts, a)
 	}
 	sort.Slice(accounts, func(i, j int) bool { return accounts[i].ID < accounts[j].ID })
@@ -369,9 +383,8 @@ func (s *Store) GetAccount(id string) (*Account, error) {
 	if err := json.Unmarshal(data, &a); err != nil {
 		return nil, storeErr("cannot parse account", err)
 	}
-	if a.ID == "" {
-		a.ID = id
-	}
+	_ = os.Chmod(s.accountPath(id), 0o600)
+	a.ID = id
 	return &a, nil
 }
 
@@ -519,11 +532,24 @@ func (s *Store) SetActiveAccount(id string) error {
 
 func keyringKey(id string) string { return "account." + id }
 
-// Token returns the token for an account, trying the keyring first and then
-// the 0600 fallback file.
+// Token returns the token for an account. An existing 0600 token file is
+// authoritative because SetToken writes the file only when the keyring write
+// fails (and deletes it whenever a keyring write succeeds).
 func (s *Store) Token(id string) (string, error) {
 	if err := checkAccountID(id); err != nil {
 		return "", err
+	}
+	path := s.tokenPath(id)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", storeErr("cannot read token file", err)
+		}
+	} else {
+		_ = os.Chmod(path, 0o600)
+		if tok := strings.TrimSpace(string(data)); tok != "" {
+			return tok, nil
+		}
 	}
 	if s.keyring != nil {
 		if b, err := s.keyring.Get(keyringKey(id)); err == nil {
@@ -531,14 +557,6 @@ func (s *Store) Token(id string) (string, error) {
 				return tok, nil
 			}
 		}
-	}
-	data, err := os.ReadFile(s.tokenPath(id))
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", storeErr("cannot read token file", err)
-		}
-	} else if tok := strings.TrimSpace(string(data)); tok != "" {
-		return tok, nil
 	}
 	return "", apperr.New(apperr.CodeAuthRequired, "no token for account "+id)
 }
@@ -561,6 +579,11 @@ func (s *Store) SetToken(id, token string) (string, error) {
 	}
 	if err := atomicWriteFile(s.tokenPath(id), []byte(token)); err != nil {
 		return "", storeErr("cannot write token file", err)
+	}
+	if s.keyring != nil {
+		// Remove any stale keyring secret so an older value cannot resurface
+		// if the file is later removed.
+		_ = s.keyring.Delete(keyringKey(id))
 	}
 	return "file", nil
 }

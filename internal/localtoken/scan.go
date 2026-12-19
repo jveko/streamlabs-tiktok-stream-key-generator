@@ -46,11 +46,16 @@ func DefaultPatterns() ([]string, error) {
 }
 
 // PatternsForPath returns glob patterns for p. An empty p uses DefaultPatterns;
-// a path containing glob metacharacters is used as-is; anything else is treated
-// as a directory and expanded to its *.log and *.ldb patterns.
+// an existing directory (even one whose name contains glob metacharacters) is
+// expanded to its *.log and *.ldb patterns; a path containing glob
+// metacharacters is otherwise used as-is; anything else is treated as a
+// directory.
 func PatternsForPath(p string) ([]string, error) {
 	if p == "" {
 		return DefaultPatterns()
+	}
+	if info, err := os.Stat(p); err == nil && info.IsDir() {
+		return dirPatterns(p), nil
 	}
 	if strings.ContainsAny(p, "*?[") {
 		return []string{p}, nil
@@ -59,10 +64,34 @@ func PatternsForPath(p string) ([]string, error) {
 }
 
 func dirPatterns(dir string) []string {
+	dir = escapeGlobMeta(dir)
 	return []string{
 		filepath.Join(dir, "*.log"),
 		filepath.Join(dir, "*.ldb"),
 	}
+}
+
+// escapeGlobMeta rewrites glob metacharacters in a literal path so that
+// filepath.Glob matches the path itself rather than treating it as a pattern.
+func escapeGlobMeta(p string) string {
+	if !strings.ContainsAny(p, "*?[") {
+		return p
+	}
+	var b strings.Builder
+	b.Grow(len(p) + 8)
+	for i := range len(p) {
+		switch p[i] {
+		case '*':
+			b.WriteString("[*]")
+		case '?':
+			b.WriteString("[?]")
+		case '[':
+			b.WriteString("[[]")
+		default:
+			b.WriteByte(p[i])
+		}
+	}
+	return b.String()
 }
 
 type fileEntry struct {

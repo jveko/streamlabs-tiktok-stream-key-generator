@@ -311,6 +311,117 @@ func TestListAccountsSorted(t *testing.T) {
 	}
 }
 
+func TestListAccountsSkipsCorruptFilesAndUsesFileName(t *testing.T) {
+	st := openTestStore(t, WithoutKeyring())
+	for _, id := range []string{"tt-a", "tt-b"} {
+		if err := st.SaveAccount(&Account{ID: id, Label: id}); err != nil {
+			t.Fatalf("SaveAccount(%s): %v", id, err)
+		}
+	}
+	dir := filepath.Join(st.Dir(), "accounts")
+	if err := os.WriteFile(filepath.Join(dir, "tt-corrupt.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The filename wins over a differing id inside the JSON.
+	mismatch := []byte(`{"schemaVersion":1,"id":"tt-inside","label":"file-named"}`)
+	if err := os.WriteFile(filepath.Join(dir, "tt-mismatch.json"), mismatch, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := st.ListAccounts()
+	if err != nil {
+		t.Fatalf("ListAccounts: %v", err)
+	}
+	if len(accounts) != 3 {
+		t.Fatalf("ListAccounts len = %d, want 3: %+v", len(accounts), accounts)
+	}
+	want := []string{"tt-a", "tt-b", "tt-mismatch"}
+	for i, a := range accounts {
+		if a.ID != want[i] {
+			t.Fatalf("accounts[%d].ID = %q, want %q", i, a.ID, want[i])
+		}
+	}
+	if accounts[2].Label != "file-named" {
+		t.Fatalf("mismatch account label = %q", accounts[2].Label)
+	}
+
+	// Directory read errors still fail ListAccounts.
+	accountsPath := filepath.Join(st.Dir(), "accounts")
+	if runtime.GOOS != "windows" {
+		if err := os.RemoveAll(accountsPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(accountsPath, []byte("not a dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.ListAccounts(); err == nil {
+			t.Fatal("ListAccounts with unreadable accounts dir succeeded")
+		}
+	}
+}
+
+func TestOpenTightensExistingFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "store")
+	accountsDir := filepath.Join(dir, "accounts")
+	tokensDir := filepath.Join(dir, "tokens")
+	if err := os.MkdirAll(accountsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(tokensDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	accountPath := filepath.Join(accountsDir, "tt-old.json")
+	accountData := []byte(`{"schemaVersion":1,"id":"tt-old","label":"Old"}`)
+	if err := os.WriteFile(accountPath, accountData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(accountPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(tokensDir, "tt-old.token")
+	if err := os.WriteFile(tokenPath, []byte("old-token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tokenPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(dir, WithoutKeyring())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	checkPerm(t, accountPath, 0o600)
+	checkPerm(t, tokenPath, 0o600)
+
+	// Read paths tighten files that appear after Open as well.
+	lateToken := filepath.Join(tokensDir, "tt-late.token")
+	if err := os.WriteFile(lateToken, []byte("late-token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lateToken, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Token("tt-late"); err != nil {
+		t.Fatalf("Token late: %v", err)
+	}
+	checkPerm(t, lateToken, 0o600)
+
+	lateAccount := filepath.Join(accountsDir, "tt-late.json")
+	lateData := []byte(`{"schemaVersion":1,"id":"tt-late","label":"Late"}`)
+	if err := os.WriteFile(lateAccount, lateData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lateAccount, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetAccount("tt-late"); err != nil {
+		t.Fatalf("GetAccount late: %v", err)
+	}
+	checkPerm(t, lateAccount, 0o600)
+}
+
 func TestMakeAccountID(t *testing.T) {
 	hashOf := func(token string) string {
 		sum := sha256.Sum256([]byte(token))
@@ -494,7 +605,8 @@ func TestTokenKeyringFirstAndFallback(t *testing.T) {
 		t.Fatalf("Token = %q, %v", got, err)
 	}
 
-	// Stale file is deleted when the keyring set succeeds.
+	// Stale file is deleted when the keyring set succeeds, and Token reads the
+	// keyring value.
 	stale := filepath.Join(dir, "tokens", "tt-1.token")
 	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
@@ -505,25 +617,29 @@ func TestTokenKeyringFirstAndFallback(t *testing.T) {
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale token file not removed: %v", err)
 	}
+	got, err = st.Token("tt-1")
+	if err != nil || got != "from-keyring-2" {
+		t.Fatalf("Token after keyring set = %q, %v", got, err)
+	}
 
-	// Keyring wins over a file when both exist.
+	// An existing token file is authoritative over the keyring.
 	if err := os.WriteFile(stale, []byte("file-value"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err = st.Token("tt-1")
-	if err != nil || got != "from-keyring-2" {
-		t.Fatalf("Token keyring-first = %q, %v", got, err)
-	}
-
-	// Keyring Get failure falls back to the file.
-	kr.getErr = errors.New("keyring unavailable")
-	got, err = st.Token("tt-1")
 	if err != nil || got != "file-value" {
-		t.Fatalf("Token fallback = %q, %v", got, err)
+		t.Fatalf("Token file-authoritative = %q, %v", got, err)
 	}
-	kr.getErr = nil
+	if err := os.Remove(stale); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.Token("tt-1")
+	if err != nil || got != "from-keyring-2" {
+		t.Fatalf("Token keyring fallback after file removal = %q, %v", got, err)
+	}
 
-	// Keyring Set failure falls back to the file and returns "file".
+	// Keyring Set failure falls back to the file, returns "file", and removes
+	// the stale keyring secret.
 	kr.setErr = errors.New("unsupported")
 	backend, err = st.SetToken("tt-1", "fallback-value")
 	if err != nil || backend != "file" {
@@ -535,6 +651,13 @@ func TestTokenKeyringFirstAndFallback(t *testing.T) {
 		t.Fatalf("fallback file = %q, %v", string(data), err)
 	}
 	checkPerm(t, stale, 0o600)
+	got, err = st.Token("tt-1")
+	if err != nil || got != "fallback-value" {
+		t.Fatalf("Token after fallback = %q, %v", got, err)
+	}
+	if _, ok := kr.data["account.tt-1"]; ok {
+		t.Fatal("stale keyring secret not removed after file fallback")
+	}
 
 	// DeleteToken deletes from both backends.
 	if err := st.DeleteToken("tt-1"); err != nil {
@@ -545,6 +668,32 @@ func TestTokenKeyringFirstAndFallback(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("token file still present: %v", err)
+	}
+}
+
+func TestSetTokenFallbackDoesNotResurrectStaleKeyringSecret(t *testing.T) {
+	kr := newFakeKeyring()
+	kr.data["account.tt-1"] = []byte("OLD")
+	kr.setErr = errors.New("keyring unavailable")
+	st := openStoreAt(t, filepath.Join(t.TempDir(), "store"), withKeyringBackend(kr))
+
+	backend, err := st.SetToken("tt-1", "NEW")
+	if err != nil || backend != "file" {
+		t.Fatalf("SetToken = %q, %v; want file", backend, err)
+	}
+	got, err := st.Token("tt-1")
+	if err != nil || got != "NEW" {
+		t.Fatalf("Token = %q, %v; want NEW", got, err)
+	}
+	if _, ok := kr.data["account.tt-1"]; ok {
+		t.Fatal("OLD keyring secret still present after fallback set")
+	}
+	// Even with the keyring reachable again, the stale OLD value cannot win.
+	kr.setErr = nil
+	kr.getErr = nil
+	got, err = st.Token("tt-1")
+	if err != nil || got != "NEW" {
+		t.Fatalf("Token after keyring recovery = %q, %v; want NEW", got, err)
 	}
 }
 

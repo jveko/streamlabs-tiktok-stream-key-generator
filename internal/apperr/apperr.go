@@ -32,9 +32,18 @@ type Error struct {
 	Hint      string         `json:"hint,omitempty"`
 	Retryable bool           `json:"retryable"`
 	Details   map[string]any `json:"details,omitempty"`
+	Cause     error          `json:"-"`
 }
 
 func (e *Error) Error() string { return e.Message }
+
+// Unwrap exposes the underlying cause for errors.Is and errors.As.
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
 
 // Warning is a non-fatal condition reported alongside a successful result.
 type Warning struct {

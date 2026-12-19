@@ -166,14 +166,23 @@ func Compare(a, b string) int {
 	}
 	for i := range n {
 		x, y := va.pre[i], vb.pre[i]
-		if allDigits(x) && allDigits(y) {
+		xNum, yNum := allDigits(x), allDigits(y)
+		switch {
+		case xNum && yNum:
 			if c := compareNumeric(x, y); c != 0 {
 				return c
 			}
-			continue
-		}
-		if c := strings.Compare(x, y); c != 0 {
-			return c
+		case xNum != yNum:
+			// Semver: numeric identifiers have lower precedence than
+			// non-numeric identifiers.
+			if xNum {
+				return -1
+			}
+			return 1
+		default:
+			if c := strings.Compare(x, y); c != 0 {
+				return c
+			}
 		}
 	}
 	switch {
@@ -230,13 +239,16 @@ func (c *Checker) Check(ctx context.Context, current string) (*Release, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, &apperr.Error{
 			Code:      apperr.CodeNetwork,
 			Message:   "failed to read update response",
 			Retryable: true,
 		}
+	}
+	if len(body) > maxResponseBytes {
+		return nil, apperr.New(apperr.CodeUpstream, "release response too large")
 	}
 
 	if resp.StatusCode != http.StatusOK {

@@ -268,6 +268,29 @@ func TestScanMissingDirectoryReturnsEmpty(t *testing.T) {
 	}
 }
 
+func TestPatternsForPathExistingDirWithGlobMeta(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "level[db]")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFileAt(t, filepath.Join(dir, "000001.log"), []byte(`{"apiToken":"abcd1234"}`), time.Now())
+
+	patterns, err := PatternsForPath(dir)
+	if err != nil {
+		t.Fatalf("PatternsForPath: %v", err)
+	}
+	tokens, stats, err := Scan(patterns)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(tokens) != 1 || tokens[0] != "abcd1234" {
+		t.Fatalf("tokens = %v, want [abcd1234]", tokens)
+	}
+	if stats.FilesScanned != 1 {
+		t.Errorf("FilesScanned = %d, want 1", stats.FilesScanned)
+	}
+}
+
 func TestScanTieBreaksByPathAscending(t *testing.T) {
 	dir := t.TempDir()
 	mod := time.Date(2026, 2, 2, 0, 0, 0, 0, time.UTC)

@@ -208,12 +208,16 @@ func TestInfoNotLinked(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name string
-		body string
+		name     string
+		body     string
+		wantCode apperr.Code
 	}{
-		{name: "empty body", body: ""},
-		{name: "whitespace body", body: " \n\t "},
-		{name: "success false", body: `{"success":false,"message":"no linked account"}`},
+		{name: "empty body", body: "", wantCode: apperr.CodeNoTikTokLink},
+		{name: "whitespace body", body: " \n\t ", wantCode: apperr.CodeNoTikTokLink},
+		{name: "success false", body: `{"success":false,"message":"no linked account"}`, wantCode: apperr.CodeNoTikTokLink},
+		{name: "success false eligibility error string", body: `{"success":false,"error":"user_has_no_live_auth"}`, wantCode: apperr.CodeEligibilityDenied},
+		{name: "success false eligibility error object", body: `{"success":false,"error":{"code":"scope_not_authorized","message":"missing scope"}}`, wantCode: apperr.CodeEligibilityDenied},
+		{name: "success false scope_permission_missed", body: `{"success":false,"error":"scope_permission_missed"}`, wantCode: apperr.CodeEligibilityDenied},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -223,7 +227,7 @@ func TestInfoNotLinked(t *testing.T) {
 				writeJSON(w, http.StatusOK, tc.body)
 			})
 			_, err := c.Info(context.Background())
-			wantAppErr(t, err, apperr.CodeNoTikTokLink)
+			wantAppErr(t, err, tc.wantCode)
 		})
 	}
 }
@@ -273,18 +277,44 @@ func TestInfoErrors(t *testing.T) {
 		wantAppErr(t, err, apperr.CodeUpstream)
 	})
 
-	t.Run("response body limited to 1 MiB", func(t *testing.T) {
+	t.Run("response body limit", func(t *testing.T) {
 		t.Parallel()
-		c := testClient(t, "tok", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, `{"message":"`+strings.Repeat("x", 1<<20)+`"}`)
+		const limit = 1 << 20
+		base := `{"user":{"username":"edge"}}`
+		// Pad valid JSON with spaces so a truncated read at exactly the limit
+		// would still parse successfully; the limit must be enforced explicitly.
+		exact := base + strings.Repeat(" ", limit-len(base))
+		over := exact + " "
+
+		t.Run("exactly 1 MiB is accepted", func(t *testing.T) {
+			t.Parallel()
+			c := testClient(t, "tok", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, exact)
+			})
+			info, err := c.Info(context.Background())
+			if err != nil {
+				t.Fatalf("Info error: %v", err)
+			}
+			if info.User.Username != "edge" {
+				t.Fatalf("Username = %q, want edge", info.User.Username)
+			}
 		})
-		_, err := c.Info(context.Background())
-		ae := wantAppErr(t, err, apperr.CodeUpstream)
-		if !strings.Contains(ae.Message, "too large") {
-			t.Errorf("message = %q, want response too large", ae.Message)
-		}
+
+		t.Run("1 MiB + 1 byte returns too large", func(t *testing.T) {
+			t.Parallel()
+			c := testClient(t, "tok", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, over)
+			})
+			_, err := c.Info(context.Background())
+			ae := wantAppErr(t, err, apperr.CodeUpstream)
+			if !strings.Contains(ae.Message, "too large") {
+				t.Errorf("message = %q, want response too large", ae.Message)
+			}
+		})
 	})
 
 	t.Run("nil HTTP client uses default", func(t *testing.T) {
@@ -333,6 +363,35 @@ func TestInfoErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("token redaction is case-insensitive", func(t *testing.T) {
+		t.Parallel()
+		const token = "AbCd1234EF"
+		body := `{"message":"rejected abcd1234ef and aBcD1234eF"}`
+		c := testClient(t, token, func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusBadRequest, body)
+		})
+		_, err := c.Info(context.Background())
+		ae := wantAppErr(t, err, apperr.CodeUpstream)
+		if strings.Contains(strings.ToLower(ae.Message), strings.ToLower(token)) {
+			t.Fatalf("error message leaked token case-insensitively: %q", ae.Message)
+		}
+		if !strings.Contains(ae.Message, "[redacted]") {
+			t.Fatalf("error message = %q, want redacted marker", ae.Message)
+		}
+	})
+
+	t.Run("short tokens are not redacted", func(t *testing.T) {
+		t.Parallel()
+		c := testClient(t, "tok", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusBadRequest, `{"message":"token is invalid"}`)
+		})
+		_, err := c.Info(context.Background())
+		ae := wantAppErr(t, err, apperr.CodeUpstream)
+		if ae.Message != "token is invalid" {
+			t.Fatalf("message = %q, want %q", ae.Message, "token is invalid")
+		}
+	})
+
 	t.Run("empty token makes no request", func(t *testing.T) {
 		t.Parallel()
 		var hits atomic.Int32
@@ -350,14 +409,18 @@ func TestInfoErrors(t *testing.T) {
 	t.Run("network error", func(t *testing.T) {
 		t.Parallel()
 		const token = "super-secret-token"
+		netErr := errors.New("dial failed using " + token)
 		rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
-			return nil, errors.New("dial failed using " + token)
+			return nil, netErr
 		})
 		c := &Client{Token: token, BaseURL: "http://127.0.0.1:1/api/v5", HTTP: &http.Client{Transport: rt}}
 		_, err := c.Info(context.Background())
 		ae := wantAppErr(t, err, apperr.CodeNetwork)
 		if !ae.Retryable {
 			t.Error("Retryable = false, want true")
+		}
+		if !errors.Is(err, netErr) {
+			t.Fatalf("errors.Is(err, netErr) = false; err = %v", err)
 		}
 		if strings.Contains(ae.Message, token) {
 			t.Fatalf("error message leaked token: %q", ae.Message)
@@ -375,13 +438,10 @@ func TestInfoErrors(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for canceled context")
 		}
-		if ae, ok := err.(*apperr.Error); ok {
-			if ae.Code != apperr.CodeNetwork {
-				t.Fatalf("error code = %q, want %q", ae.Code, apperr.CodeNetwork)
-			}
-		} else if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected context cancellation error, got %T: %v", err, err)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("errors.Is(err, context.Canceled) = false; err = %v", err)
 		}
+		wantAppErr(t, err, apperr.CodeNetwork)
 	})
 
 	t.Run("context deadline", func(t *testing.T) {
@@ -392,6 +452,9 @@ func TestInfoErrors(t *testing.T) {
 		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 		defer cancel()
 		_, err := c.Info(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("errors.Is(err, context.DeadlineExceeded) = false; err = %v", err)
+		}
 		wantAppErr(t, err, apperr.CodeTimeout)
 	})
 }
@@ -813,6 +876,12 @@ func TestEndErrors(t *testing.T) {
 	}{
 		{name: "success false", status: http.StatusOK, body: `{"success":false,"message":"cannot end"}`, wantCode: apperr.CodeUpstream},
 		{name: "malformed JSON", status: http.StatusOK, body: `{"success":`, wantCode: apperr.CodeUpstream},
+		{name: "404 status", status: http.StatusNotFound, body: `{}`, wantCode: apperr.CodeNotFound},
+		{name: "404 stream_not_found", status: http.StatusNotFound, body: `{"error":"stream_not_found"}`, wantCode: apperr.CodeNotFound},
+		{name: "400 stream_not_found", status: http.StatusBadRequest, body: `{"error":"stream_not_found"}`, wantCode: apperr.CodeNotFound},
+		{name: "400 not_found", status: http.StatusBadRequest, body: `{"error":"not_found"}`, wantCode: apperr.CodeNotFound},
+		{name: "400 stream_not_found object", status: http.StatusBadRequest, body: `{"error":{"code":"stream_not_found","message":"stream gone"}}`, wantCode: apperr.CodeNotFound},
+		{name: "200 success false stream_not_found", status: http.StatusOK, body: `{"success":false,"error":"stream_not_found"}`, wantCode: apperr.CodeNotFound},
 		{name: "401", status: http.StatusUnauthorized, body: `{}`, wantCode: apperr.CodeInvalidToken},
 		{name: "403", status: http.StatusForbidden, body: `{}`, wantCode: apperr.CodeInvalidToken},
 		{name: "429", status: http.StatusTooManyRequests, body: `{}`, wantCode: apperr.CodeRateLimited, retryable: true},

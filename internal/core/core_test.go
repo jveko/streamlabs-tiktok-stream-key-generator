@@ -1518,6 +1518,77 @@ func TestStopStream(t *testing.T) {
 		}
 	})
 
+	t.Run("not found clears matching live state", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.saveAccountWithToken(store.Account{
+			ID:   "u-alice",
+			Live: &store.LiveState{StreamID: "stream-1", RTMP: "rtmp-1", Key: "key-1", StartedAt: "2020-01-02T00:00:00Z"},
+		}, "tok-stop")
+		e.api.endFn = func(context.Context, string) error {
+			return apperr.New(apperr.CodeNotFound, "stream not found")
+		}
+		out, err := e.svc.StopStream(context.Background(), "u-alice", "")
+		if err != nil {
+			t.Fatalf("StopStream: %v", err)
+		}
+		if out.AccountID != "u-alice" || out.StreamID != "stream-1" ||
+			!out.Changed || !out.AlreadyStopped {
+			t.Fatalf("outcome = %#v", out)
+		}
+		stored, err := e.st.GetAccount("u-alice")
+		if err != nil {
+			t.Fatalf("GetAccount: %v", err)
+		}
+		if stored.Live != nil {
+			t.Fatalf("stored Live = %#v, want nil", stored.Live)
+		}
+	})
+
+	t.Run("not found with explicit non-matching id leaves live state", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.saveAccountWithToken(store.Account{
+			ID:   "u-alice",
+			Live: &store.LiveState{StreamID: "stream-1", RTMP: "rtmp-1", Key: "key-1", StartedAt: "2020-01-02T00:00:00Z"},
+		}, "tok-stop")
+		e.api.endFn = func(context.Context, string) error {
+			return apperr.New(apperr.CodeNotFound, "stream not found")
+		}
+		out, err := e.svc.StopStream(context.Background(), "u-alice", "stream-2")
+		if err != nil {
+			t.Fatalf("StopStream: %v", err)
+		}
+		if out.AccountID != "u-alice" || out.StreamID != "stream-2" ||
+			out.Changed || !out.AlreadyStopped {
+			t.Fatalf("outcome = %#v", out)
+		}
+		stored, err := e.st.GetAccount("u-alice")
+		if err != nil {
+			t.Fatalf("GetAccount: %v", err)
+		}
+		if stored.Live == nil || stored.Live.StreamID != "stream-1" || stored.Live.Key != "key-1" {
+			t.Fatalf("stored Live = %#v, want unchanged", stored.Live)
+		}
+	})
+
+	t.Run("not found clearing failure returns error", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.saveAccountWithToken(store.Account{
+			ID:   "u-alice",
+			Live: &store.LiveState{StreamID: "stream-1", RTMP: "rtmp-1", Key: "key-1", StartedAt: "2020-01-02T00:00:00Z"},
+		}, "tok-stop")
+		e.api.endFn = func(context.Context, string) error {
+			if err := os.Remove(filepath.Join(e.st.Dir(), "accounts", "u-alice.json")); err != nil {
+				t.Fatalf("remove account for failure injection: %v", err)
+			}
+			return apperr.New(apperr.CodeNotFound, "stream not found")
+		}
+		out, err := e.svc.StopStream(context.Background(), "u-alice", "")
+		if out != nil {
+			t.Fatalf("outcome = %#v, want nil", out)
+		}
+		requireAppErr(t, err, apperr.CodeNotFound)
+	})
+
 	t.Run("error leaves live state untouched", func(t *testing.T) {
 		e := newTestEnv(t)
 		e.saveAccountWithToken(store.Account{
@@ -1637,6 +1708,32 @@ func TestStopAllStale(t *testing.T) {
 		}
 		if a2.Live != nil {
 			t.Fatalf("u-a2 Live = %#v, want nil", a2.Live)
+		}
+	})
+
+	t.Run("not found upstream counts as stopped and clears state", func(t *testing.T) {
+		e := newTestEnv(t)
+		e.saveAccountWithToken(store.Account{
+			ID:   "u-a1",
+			Live: &store.LiveState{StreamID: "s1", RTMP: "r1", StartedAt: "2020-01-02T00:00:00Z"},
+		}, "tok-1")
+		e.api.endFn = func(context.Context, string) error {
+			return apperr.New(apperr.CodeNotFound, "stream not found")
+		}
+		outcomes, err := e.svc.StopAllStale(context.Background())
+		if err != nil {
+			t.Fatalf("StopAllStale: %v", err)
+		}
+		if len(outcomes) != 1 || outcomes[0].AccountID != "u-a1" ||
+			outcomes[0].StreamID != "s1" || !outcomes[0].Changed || !outcomes[0].AlreadyStopped {
+			t.Fatalf("outcomes = %#v", outcomes)
+		}
+		stored, err := e.st.GetAccount("u-a1")
+		if err != nil {
+			t.Fatalf("GetAccount: %v", err)
+		}
+		if stored.Live != nil {
+			t.Fatalf("stored Live = %#v, want nil", stored.Live)
 		}
 	})
 

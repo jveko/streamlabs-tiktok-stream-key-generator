@@ -247,10 +247,12 @@ func (c *Callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Streamlabs does not always echo unknown query parameters such as state.
-	// When state is present it must match the generated value in constant
-	// time; when absent the callback is still accepted because PKCE S256 binds
-	// the authorization code to this client's verifier.
+	// Streamlabs Desktop's externalLogin builds the auth URL with only
+	// port/code_challenge/code_flow=true (no state), and its callback reads
+	// only success and code, so Streamlabs does not echo state. Accept a
+	// missing state for compatibility; when state is present it must match
+	// the expected value in constant time. PKCE S256 still binds the code to
+	// this client's verifier.
 	if stateValues, hasState := q["state"]; hasState {
 		if len(stateValues) != 1 ||
 			subtle.ConstantTimeCompare([]byte(stateValues[0]), []byte(c.expectedState)) != 1 {
@@ -447,16 +449,22 @@ func Login(ctx context.Context, cfg Config, opts LoginOptions) (*ExchangeResult,
 	}
 	defer cb.Close()
 
+	// Start the login deadline before emitting the URL or launching the
+	// browser so a slow launcher cannot outlive the configured timeout.
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	loginURL := AuthURL(cfg.BaseURL, cb.Port(), pkce.Challenge, state)
 	if opts.OnURL != nil {
 		opts.OnURL(loginURL)
 	}
 	if !opts.NoBrowser && cfg.OpenBrowser != nil {
-		_ = cfg.OpenBrowser(loginURL)
+		// Launch without blocking the login deadline; launcher errors are
+		// ignored and the URL has already been handed to OnURL.
+		go func() {
+			_ = cfg.OpenBrowser(loginURL)
+		}()
 	}
-
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
 	code, err := cb.Wait(waitCtx)
 	if err != nil {
