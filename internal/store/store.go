@@ -450,18 +450,19 @@ func (s *Store) UpdateAccount(id string, mutate func(*Account) error) (*Account,
 	return updated, nil
 }
 
-// DeleteAccount removes an account file and its token, clearing the active
-// account if it pointed at this ID.
+// DeleteAccount removes an account's token first, then the account file,
+// clearing the active account if it pointed at this ID. A failed token
+// deletion leaves the account intact so no plaintext token is orphaned.
 func (s *Store) DeleteAccount(id string) error {
 	if err := checkAccountID(id); err != nil {
 		return err
 	}
 	return s.withLock(func() error {
-		if err := os.Remove(s.accountPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return storeErr("cannot delete account", err)
-		}
 		if err := s.deleteToken(id); err != nil {
 			return err
+		}
+		if err := os.Remove(s.accountPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return storeErr("cannot delete account", err)
 		}
 		st, err := s.readState()
 		if err != nil {
@@ -668,7 +669,9 @@ func (s *Store) MigrateLegacy(cwd string) (bool, string, error) {
 				return false, "", err
 			}
 		}
-		_ = os.Rename(path, path+".imported")
+		if err := os.Rename(path, path+".imported"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return true, id, storeErr("cannot rename legacy config", err)
+		}
 		return true, id, nil
 	}
 	return false, "", nil

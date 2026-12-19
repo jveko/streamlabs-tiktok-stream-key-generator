@@ -11,9 +11,9 @@ import (
 	"github.com/jveko/streamlabs-tiktok-stream-key-generator/internal/apperr"
 )
 
-// nulInterleaved inserts NUL bytes between ASCII characters to mimic the
-// NUL-separated storage of Streamlabs Desktop's LevelDB log files.
-func nulInterleaved(s string) []byte {
+// utf16LE encodes ASCII text as UTF-16LE (each byte followed by 0x00), the
+// format Streamlabs Desktop uses for some LevelDB values.
+func utf16LE(s string) []byte {
 	out := make([]byte, 0, len(s)*2)
 	for i := range len(s) {
 		out = append(out, s[i], 0)
@@ -131,13 +131,13 @@ func TestScanOrderDedupeAndStats(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	oldLog := filepath.Join(dir, "000001.log")
-	writeFileAt(t, oldLog, nulInterleaved(`data{"apiToken":"aaaa1111"}`), base.Add(1*time.Hour))
+	writeFileAt(t, oldLog, utf16LE(`data{"apiToken":"aaaa1111"}`), base.Add(1*time.Hour))
 
 	midLDB := filepath.Join(dir, "000002.ldb")
 	writeFileAt(t, midLDB, []byte(`x{"apiToken":"bbbb2222"}y{"apiToken":"AAAA1111"}z`), base.Add(2*time.Hour))
 
 	newLog := filepath.Join(dir, "000003.log")
-	writeFileAt(t, newLog, []byte(`{"apiToken":"CCCC3333"}`+"\x00\x00"+`{"apiToken":"bbbb2222"}`), base.Add(3*time.Hour))
+	writeFileAt(t, newLog, []byte(`{"apiToken":"CCCC3333"}{"apiToken":"bbbb2222"}`), base.Add(3*time.Hour))
 
 	// Ignored extension and non-hex token should not be collected.
 	ignored := filepath.Join(dir, "ignored.txt")
@@ -168,6 +168,78 @@ func TestScanOrderDedupeAndStats(t *testing.T) {
 	}
 	if stats.FilesMatched != 3 {
 		t.Errorf("FilesMatched = %d, want 3", stats.FilesMatched)
+	}
+}
+
+func TestScanDoesNotSpliceNULSeparatedRecords(t *testing.T) {
+	dir := t.TempDir()
+	// Removing NULs would turn these into "apiToken":"aabb" and a valid
+	// token, but the raw records are invalid and must not match.
+	writeFileAt(t, filepath.Join(dir, "000001.log"), []byte(`{"apiToken":"aa`+"\x00"+`bb"}`), time.Now())
+	writeFileAt(t, filepath.Join(dir, "000002.ldb"), []byte(`{"apiToken`+"\x00"+`":"aabb"}`), time.Now())
+
+	patterns, err := PatternsForPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, stats, err := Scan(patterns)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(tokens) != 0 {
+		t.Fatalf("tokens = %v, want none", tokens)
+	}
+	if stats.FilesScanned != 2 {
+		t.Errorf("FilesScanned = %d, want 2", stats.FilesScanned)
+	}
+	if stats.FilesMatched != 0 {
+		t.Errorf("FilesMatched = %d, want 0", stats.FilesMatched)
+	}
+}
+
+func TestScanUTF16LETokens(t *testing.T) {
+	dir := t.TempDir()
+	content := append(utf16LE(`{"apiToken":"1111aaaa"}`), utf16LE(`{"APITOKEN":"DeadBeef"}`)...)
+	writeFileAt(t, filepath.Join(dir, "000001.log"), content, time.Now())
+
+	patterns, err := PatternsForPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, stats, err := Scan(patterns)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	want := []string{"DeadBeef", "1111aaaa"}
+	if strings.Join(tokens, ",") != strings.Join(want, ",") {
+		t.Fatalf("tokens = %v, want %v", tokens, want)
+	}
+	if stats.FilesMatched != 1 {
+		t.Errorf("FilesMatched = %d, want 1", stats.FilesMatched)
+	}
+}
+
+func TestScanMixedASCIIAndUTF16Ordering(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+
+	oldLog := append([]byte(`{"apiToken":"1111aaaa"}`), utf16LE(`{"apiToken":"2222bbbb"}`)...)
+	writeFileAt(t, filepath.Join(dir, "000001.log"), oldLog, base)
+
+	newLog := append(utf16LE(`{"apiToken":"3333cccc"}`), []byte(`{"apiToken":"4444dddd"}`)...)
+	writeFileAt(t, filepath.Join(dir, "000002.log"), newLog, base.Add(time.Hour))
+
+	patterns, err := PatternsForPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens, _, err := Scan(patterns)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	want := []string{"4444dddd", "3333cccc", "2222bbbb", "1111aaaa"}
+	if strings.Join(tokens, ",") != strings.Join(want, ",") {
+		t.Fatalf("tokens = %v, want %v", tokens, want)
 	}
 }
 

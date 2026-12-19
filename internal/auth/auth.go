@@ -217,6 +217,21 @@ func (c *Callback) finishError(w http.ResponseWriter, message string) {
 	c.complete(callbackOutcome{err: apperr.New(apperr.CodeAuthRequired, message)})
 }
 
+// validHost accepts only loopback Host headers naming this callback port.
+func (c *Callback) validHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	hostname, port, err := net.SplitHostPort(host)
+	if err != nil || port != strconv.Itoa(c.port) {
+		return false
+	}
+	if hostname == "127.0.0.1" || hostname == "::1" {
+		return true
+	}
+	return strings.EqualFold(hostname, "localhost")
+}
+
 func (c *Callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeCallbackResponse(w, http.StatusMethodNotAllowed, callbackErrorHTML)
@@ -224,6 +239,10 @@ func (c *Callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path != "/" && r.URL.Path != "/callback" {
 		writeCallbackResponse(w, http.StatusNotFound, callbackNotFoundHTML)
+		return
+	}
+	if !c.validHost(r.Host) {
+		writeCallbackResponse(w, http.StatusBadRequest, callbackErrorHTML)
 		return
 	}
 

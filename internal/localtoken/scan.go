@@ -3,7 +3,6 @@
 package localtoken
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,7 +16,16 @@ import (
 
 const maxFileSize int64 = 64 * 1024 * 1024 // 64 MiB
 
-var tokenRe = regexp.MustCompile(`(?i)"apiToken":"([0-9a-f]+)"`)
+// rawTokenRe matches ASCII records. The UTF-16LE form is scanned separately so
+// that stripping NUL bytes can never splice bytes across records.
+var rawTokenRe = regexp.MustCompile(`(?i)"apiToken":"([0-9a-f]+)"`)
+
+// utf16TokenPrefix is the UTF-16LE encoding of `"apiToken":"` (ASCII bytes
+// interleaved with 0x00). Its letter bytes are compared case-insensitively.
+var utf16TokenPrefix = []byte{
+	'"', 0, 'a', 0, 'p', 0, 'i', 0, 'T', 0, 'o', 0, 'k', 0, 'e', 0, 'n', 0,
+	'"', 0, ':', 0, '"', 0,
+}
 
 // Stats summarizes a scan.
 type Stats struct {
@@ -156,10 +164,7 @@ func Scan(patterns []string) ([]string, Stats, error) {
 		}
 		stats.FilesScanned++
 
-		if bytes.IndexByte(data, 0) >= 0 {
-			data = bytes.ReplaceAll(data, []byte{0}, nil)
-		}
-		matches := tokenRe.FindAllSubmatch(data, -1)
+		matches := findTokenMatches(data)
 		if len(matches) == 0 {
 			continue
 		}
@@ -168,7 +173,7 @@ func Scan(patterns []string) ([]string, Stats, error) {
 		// Within a LevelDB log, later writes appear later in the file, so
 		// walk matches backwards to prefer the most recent value.
 		for i := len(matches) - 1; i >= 0; i-- {
-			token := string(matches[i][1])
+			token := matches[i].token
 			key := strings.ToLower(token)
 			if _, seen := seenTokens[key]; seen {
 				continue
@@ -179,4 +184,117 @@ func Scan(patterns []string) ([]string, Stats, error) {
 	}
 
 	return tokens, stats, nil
+}
+
+type tokenMatch struct {
+	offset int
+	token  string
+}
+
+// findTokenMatches returns ASCII and UTF-16LE token occurrences ordered by
+// byte offset, with identical offset/token pairs deduplicated.
+func findTokenMatches(data []byte) []tokenMatch {
+	raw := findRawTokenMatches(data)
+	utf := findUTF16TokenMatches(data)
+	if len(utf) == 0 {
+		return raw
+	}
+	if len(raw) == 0 {
+		return utf
+	}
+
+	matches := make([]tokenMatch, 0, len(raw)+len(utf))
+	matches = append(matches, raw...)
+	matches = append(matches, utf...)
+	sort.SliceStable(matches, func(i, j int) bool {
+		return matches[i].offset < matches[j].offset
+	})
+	deduped := matches[:0]
+	for i, m := range matches {
+		if i > 0 && m == matches[i-1] {
+			continue
+		}
+		deduped = append(deduped, m)
+	}
+	return deduped
+}
+
+func findRawTokenMatches(data []byte) []tokenMatch {
+	indexes := rawTokenRe.FindAllSubmatchIndex(data, -1)
+	if len(indexes) == 0 {
+		return nil
+	}
+	out := make([]tokenMatch, 0, len(indexes))
+	for _, m := range indexes {
+		out = append(out, tokenMatch{offset: m[0], token: string(data[m[2]:m[3]])})
+	}
+	return out
+}
+
+func findUTF16TokenMatches(data []byte) []tokenMatch {
+	prefixLen := len(utf16TokenPrefix)
+	if len(data) < prefixLen+4 {
+		return nil
+	}
+	var out []tokenMatch
+	for i := 0; i+prefixLen <= len(data); i++ {
+		if data[i] != '"' || data[i+1] != 0 {
+			continue
+		}
+		if !utf16PrefixAt(data[i:]) {
+			continue
+		}
+		j := i + prefixLen
+		hexStart := j
+		for j+1 < len(data) && data[j+1] == 0 && isHexByte(data[j]) {
+			j += 2
+		}
+		if j == hexStart {
+			continue
+		}
+		if j+1 < len(data) && data[j] == '"' && data[j+1] == 0 {
+			token := make([]byte, 0, (j-hexStart)/2)
+			for k := hexStart; k < j; k += 2 {
+				token = append(token, data[k])
+			}
+			out = append(out, tokenMatch{offset: i, token: string(token)})
+		}
+	}
+	return out
+}
+
+func utf16PrefixAt(data []byte) bool {
+	if len(data) < len(utf16TokenPrefix) {
+		return false
+	}
+	for k, want := range utf16TokenPrefix {
+		got := data[k]
+		if k%2 == 1 {
+			if got != 0 {
+				return false
+			}
+			continue
+		}
+		if (want >= 'A' && want <= 'Z') || (want >= 'a' && want <= 'z') {
+			if lowerASCII(got) != lowerASCII(want) {
+				return false
+			}
+			continue
+		}
+		if got != want {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexByte(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func lowerASCII(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
 }

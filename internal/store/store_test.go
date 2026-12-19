@@ -760,6 +760,56 @@ func TestDeleteAccountClearsActiveAndToken(t *testing.T) {
 	}
 }
 
+func TestDeleteAccountLeavesAccountWhenTokenDeleteFails(t *testing.T) {
+	st := openTestStore(t, WithoutKeyring())
+	if err := st.SaveAccount(&Account{ID: "tt-a", Label: "Keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetToken("tt-a", "tok-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetActiveAccount("tt-a"); err != nil {
+		t.Fatal(err)
+	}
+	// Make token removal fail: replace the token file with a non-empty
+	// directory so os.Remove returns an error.
+	tokenPath := filepath.Join(st.Dir(), "tokens", "tt-a.token")
+	if err := os.Remove(tokenPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tokenPath, "blocker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.DeleteAccount("tt-a"); err == nil {
+		t.Fatal("DeleteAccount succeeded despite token removal failure")
+	}
+	acct, err := st.GetAccount("tt-a")
+	if err != nil {
+		t.Fatalf("account file was removed before token delete failed: %v", err)
+	}
+	if acct.Label != "Keep" {
+		t.Fatalf("account label = %q, want Keep", acct.Label)
+	}
+	if active, err := st.ActiveAccount(); err != nil || active != "tt-a" {
+		t.Fatalf("active = %q, %v; want tt-a", active, err)
+	}
+
+	// Once the blocker is gone, retrying deletion succeeds.
+	if err := os.RemoveAll(tokenPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteAccount("tt-a"); err != nil {
+		t.Fatalf("DeleteAccount retry: %v", err)
+	}
+	if _, err := st.GetAccount("tt-a"); err == nil {
+		t.Fatal("account still present after retry")
+	}
+	if active, err := st.ActiveAccount(); err != nil || active != "" {
+		t.Fatalf("active after retry = %q, %v; want empty", active, err)
+	}
+}
+
 func TestSetActiveAccount(t *testing.T) {
 	st := openTestStore(t, WithoutKeyring())
 	if err := st.SaveAccount(&Account{ID: "tt-a"}); err != nil {
@@ -903,6 +953,50 @@ func TestMigrateLegacyFromConfigDirAndDefaults(t *testing.T) {
 	}
 	if _, err := os.Stat(emptyLegacy); err != nil {
 		t.Fatalf("empty-token config renamed: %v", err)
+	}
+}
+
+func TestMigrateLegacyRenameFailureReturnsError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("rename-over-directory failure differs on windows")
+	}
+	token := "0123456789abcdef"
+	id := MakeAccountID("", "", "", token)
+	cwd := t.TempDir()
+	legacyPath := filepath.Join(cwd, "config.json")
+	raw := []byte(`{"title":"T","game":"G","audience_type":"0","token":"` + token + `"}`)
+	if err := os.WriteFile(legacyPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory at the rename target makes os.Rename fail.
+	imported := legacyPath + ".imported"
+	if err := os.MkdirAll(filepath.Join(imported, "blocker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	st := openTestStore(t, WithoutKeyring())
+	migrated, accountID, err := st.MigrateLegacy(cwd)
+	if !migrated || accountID != id {
+		t.Fatalf("MigrateLegacy = %v, %q; want true, %q", migrated, accountID, id)
+	}
+	if err == nil {
+		t.Fatal("MigrateLegacy ignored rename failure")
+	}
+	if _, statErr := os.Stat(legacyPath); statErr != nil {
+		t.Fatalf("legacy config removed despite rename failure: %v", statErr)
+	}
+	acct, getErr := st.GetAccount(id)
+	if getErr != nil {
+		t.Fatalf("migrated account not persisted on rename failure: %v", getErr)
+	}
+	if acct.Defaults.Title != "T" || acct.Defaults.Category != "G" {
+		t.Fatalf("migrated defaults = %+v", acct.Defaults)
+	}
+	if tok, tokErr := st.Token(id); tokErr != nil || tok != token {
+		t.Fatalf("migrated token = %q, %v", tok, tokErr)
+	}
+	if active, activeErr := st.ActiveAccount(); activeErr != nil || active != id {
+		t.Fatalf("active = %q, %v; want %q", active, activeErr, id)
 	}
 }
 

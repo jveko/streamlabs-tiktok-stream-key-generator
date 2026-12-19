@@ -337,6 +337,123 @@ func TestCallbackRejectsMalformedQueries(t *testing.T) {
 	}
 }
 
+func httpGetWithHost(t *testing.T, client *http.Client, rawURL, host string) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Host = host
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s with Host %q: %v", rawURL, host, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return resp, string(body)
+}
+
+func TestCallbackAcceptsLoopbackHosts(t *testing.T) {
+	for _, hostFn := range []struct {
+		name string
+		host func(port int) string
+	}{
+		{name: "ipv4", host: func(p int) string { return fmt.Sprintf("127.0.0.1:%d", p) }},
+		{name: "localhost", host: func(p int) string { return fmt.Sprintf("localhost:%d", p) }},
+		{name: "localhost uppercase", host: func(p int) string { return fmt.Sprintf("LOCALHOST:%d", p) }},
+		{name: "ipv6", host: func(p int) string { return fmt.Sprintf("[::1]:%d", p) }},
+	} {
+		t.Run(hostFn.name, func(t *testing.T) {
+			state := "expected-state"
+			cb, err := StartCallback(0, state)
+			if err != nil {
+				t.Fatalf("StartCallback: %v", err)
+			}
+			defer cb.Close()
+			client := &http.Client{Timeout: 2 * time.Second}
+			path := "/?success=true&code=host-code&state=" + url.QueryEscape(state)
+			resp, _ := httpGetWithHost(t, client, callbackURL(cb.Port(), path), hostFn.host(cb.Port()))
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200", resp.StatusCode)
+			}
+			checkSecurityHeaders(t, resp)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			code, err := cb.Wait(ctx)
+			if err != nil {
+				t.Fatalf("Wait: %v", err)
+			}
+			if code != "host-code" {
+				t.Fatalf("code = %q, want host-code", code)
+			}
+		})
+	}
+}
+
+func TestCallbackRejectsInvalidHostsAndStillCompletesLater(t *testing.T) {
+	state := "expected-state"
+	codeStr := "secret-code"
+	cb, err := StartCallback(0, state)
+	if err != nil {
+		t.Fatalf("StartCallback: %v", err)
+	}
+	defer cb.Close()
+	client := &http.Client{Timeout: 2 * time.Second}
+	path := "/?success=true&code=" + codeStr + "&state=" + url.QueryEscape(state)
+
+	invalidHosts := []string{
+		"evil.example",
+		fmt.Sprintf("evil.example:%d", cb.Port()),
+		fmt.Sprintf("localhost:%d", cb.Port()+1),
+		fmt.Sprintf("127.0.0.1:%d", cb.Port()+1),
+		fmt.Sprintf("[::1]:%d", cb.Port()+1),
+	}
+	for _, host := range invalidHosts {
+		resp, body := httpGetWithHost(t, client, callbackURL(cb.Port(), path), host)
+		if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusMisdirectedRequest {
+			t.Fatalf("Host %q status = %d, want 400 or 421", host, resp.StatusCode)
+		}
+		checkSecurityHeaders(t, resp)
+		if strings.Contains(body, codeStr) || strings.Contains(body, state) {
+			t.Fatalf("response body echoed query values for Host %q: %q", host, body)
+		}
+	}
+
+	// A callback with no Host header (e.g. HTTP/1.0) must also be rejected
+	// without completing the wait.
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Host = ""
+	rec := httptest.NewRecorder()
+	cb.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusMisdirectedRequest {
+		t.Fatalf("missing Host status = %d, want 400 or 421", rec.Code)
+	}
+	checkSecurityHeaders(t, rec.Result())
+	if strings.Contains(rec.Body.String(), codeStr) || strings.Contains(rec.Body.String(), state) {
+		t.Fatalf("missing Host response echoed query values: %q", rec.Body.String())
+	}
+
+	// The wait is still pending; a legitimate callback completes it.
+	resp, _ := httpGet(t, client, callbackURL(cb.Port(), path))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid status = %d, want 200", resp.StatusCode)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	gotCode, err := cb.Wait(ctx)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if gotCode != codeStr {
+		t.Fatalf("code = %q, want %q", gotCode, codeStr)
+	}
+}
+
 func TestCallbackWrongPathKeepsWaiting(t *testing.T) {
 	state := "expected-state"
 	cb, err := StartCallback(0, state)
