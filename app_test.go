@@ -272,6 +272,8 @@ type harness struct {
 	scanCalls     int
 	loginResult   *auth.ExchangeResult
 	loginErr      error
+	loginOnURL    string
+	loginGate     <-chan struct{}
 	loginCalls    int
 	loginCfg      auth.Config
 	loginOpts     auth.LoginOptions
@@ -324,18 +326,47 @@ func (h *harness) fakeScan(patterns []string) ([]string, localtoken.Stats, error
 
 func (h *harness) fakeLogin(ctx context.Context, cfg auth.Config, opts auth.LoginOptions) (*auth.ExchangeResult, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.loginCalls++
 	h.loginCfg = cfg
 	h.loginOpts = opts
-	if h.loginErr != nil {
-		return nil, h.loginErr
+	err := h.loginErr
+	var res *auth.ExchangeResult
+	if h.loginResult != nil {
+		cp := *h.loginResult
+		res = &cp
 	}
-	if h.loginResult == nil {
+	urlText := h.loginOnURL
+	gate := h.loginGate
+	h.mu.Unlock()
+	if urlText != "" && opts.OnURL != nil {
+		opts.OnURL(urlText)
+	}
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
 		return nil, errors.New("no fake login result configured")
 	}
-	cp := *h.loginResult
-	return &cp, nil
+	return res, nil
+}
+
+func (h *harness) setLoginOnURL(url string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.loginOnURL = url
+}
+
+func (h *harness) setLoginGate(gate <-chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.loginGate = gate
 }
 
 func (h *harness) fakeOpenBrowser(url string) error {
@@ -1505,6 +1536,178 @@ func TestInFlightEndLiveReconcilesAfterSwitchAwayAndBack(t *testing.T) {
 	}
 	if !h.tt.HasText("Stream ended.") {
 		t.Errorf("missing stream ended notice; texts: %q", h.tt.Texts())
+	}
+	h.checkClean()
+}
+
+func TestWebLoginShowsURLCancelsAndAllowsRetry(t *testing.T) {
+	h := newHarness(t)
+	const loginURL = "https://streamlabs.com/slobs/login?state=abc&code_challenge=xyz"
+	h.setLoginOnURL(loginURL)
+	gate := make(chan struct{})
+	h.setLoginGate(gate)
+	h.start("")
+
+	h.click("Login from Web")
+	h.waitFor("login URL shown", func() bool {
+		return h.tt.HasText(loginURL) &&
+			h.tt.HasText("If your browser did not open, open or copy this URL:")
+	})
+	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Cancel Login"); !ok {
+		t.Fatalf("Cancel Login button not shown; texts: %q", h.tt.Texts())
+	}
+	if !h.button("Login from Web").Disabled {
+		t.Error("Login from Web should be disabled while login is pending")
+	}
+
+	h.click("Cancel Login")
+	h.waitFor("login cancelled", func() bool {
+		return !h.app.loginBusy.Peek() && h.tt.HasText("Login cancelled.")
+	})
+	if h.tt.HasText(loginURL) {
+		t.Error("login URL still shown after cancel")
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Cancel Login"); ok {
+		t.Error("Cancel Login button still shown after cancel")
+	}
+	if h.button("Login from Web").Disabled {
+		t.Error("Login from Web should be enabled after cancel")
+	}
+
+	const token = "tok-web-retry"
+	h.seedInfo(token, "webretry", new(true), "approved")
+	h.setLoginGate(nil)
+	h.setLoginOnURL("")
+	h.setLoginResult(&auth.ExchangeResult{
+		Token:            token,
+		PlatformID:       "pid-retry",
+		PlatformUsername: "webretry",
+	})
+	h.click("Login from Web")
+	h.waitFor("retry logged in", func() bool {
+		return h.tt.HasText("Logged in: webretry") &&
+			h.tt.HasText("Username: @webretry") &&
+			!h.app.loginBusy.Peek()
+	})
+	calls, _, _ := h.loginSnapshot()
+	if calls != 2 {
+		t.Errorf("login calls = %d, want 2", calls)
+	}
+	h.waitToken()
+	h.assertNoSecret(token)
+	h.checkClean()
+}
+
+func TestWebLoginCompletionClearsURL(t *testing.T) {
+	h := newHarness(t)
+	const loginURL = "https://streamlabs.com/slobs/login?state=complete"
+	const token = "tok-web-complete"
+	h.seedInfo(token, "webdone", new(true), "approved")
+	h.setLoginOnURL(loginURL)
+	h.setLoginResult(&auth.ExchangeResult{
+		Token:            token,
+		PlatformID:       "pid-done",
+		PlatformUsername: "webdone",
+	})
+	gate := make(chan struct{})
+	h.setLoginGate(gate)
+	h.start("")
+
+	h.click("Login from Web")
+	h.waitFor("login URL shown", func() bool { return h.tt.HasText(loginURL) })
+	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Cancel Login"); !ok {
+		t.Fatal("Cancel Login button not shown while pending")
+	}
+	close(gate)
+	h.waitFor("login completed", func() bool {
+		return h.tt.HasText("Logged in: webdone") &&
+			!h.app.loginBusy.Peek() &&
+			h.app.loginURL.Peek() == ""
+	})
+	if h.tt.HasText(loginURL) {
+		t.Error("login URL still shown after completion")
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Cancel Login"); ok {
+		t.Error("Cancel Login button still shown after completion")
+	}
+	if h.button("Login from Web").Disabled {
+		t.Error("Login from Web should be enabled after completion")
+	}
+	h.waitToken()
+	h.assertNoSecret(token)
+	h.checkClean()
+}
+
+func TestSetAsDefaultInFlightGuardsAndIgnoresStaleSelection(t *testing.T) {
+	h := newHarness(t)
+	a := h.seedAccount("tok-default-a", "alpha", "Main", new(true), "approved")
+	b := h.seedAccount("tok-default-b", "beta", "Alt", new(true), "approved")
+	h.start("")
+	h.waitToken()
+
+	h.click("Account: Alt")
+	h.waitFor("alt selected", func() bool { return h.app.selectedID.Peek() == b.ID })
+	h.waitToken()
+
+	var mu sync.Mutex
+	calls := 0
+	gate := make(chan struct{})
+	h.app.setActiveAccount = func(id string) error {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		<-gate
+		return h.st.SetActiveAccount(id)
+	}
+
+	h.click("Set as Default")
+	h.waitFor("default write started", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls >= 1
+	})
+	if !h.button("Set as Default").Disabled {
+		t.Error("Set as Default should be disabled while the write is in flight")
+	}
+	// A second call while busy must be ignored.
+	h.app.setDefault()
+	mu.Lock()
+	gotCalls := calls
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Fatalf("set-default calls = %d, want 1", gotCalls)
+	}
+
+	// Switch away while the write for Alt is still in flight.
+	h.click("Account: Main")
+	h.waitFor("main selected", func() bool { return h.app.selectedID.Peek() == a.ID })
+	close(gate)
+	h.waitFor("default write finished", func() bool { return !h.app.defaultBusy.Peek() })
+
+	active, err := h.st.ActiveAccount()
+	if err != nil || active != b.ID {
+		t.Fatalf("stored active = %q (err %v), want %q", active, err, b.ID)
+	}
+	if h.app.activeID.Peek() != b.ID {
+		t.Errorf("active marker = %q, want %q", h.app.activeID.Peek(), b.ID)
+	}
+	if h.app.selectedID.Peek() != a.ID {
+		t.Errorf("selection changed to %q, want %q", h.app.selectedID.Peek(), a.ID)
+	}
+	if h.app.accountNotice.Peek() != "" || h.tt.HasText("Set as default account.") {
+		t.Errorf("stale set-default notice on Main: %q", h.app.accountNotice.Peek())
+	}
+	if h.app.accountError.Peek() != "" {
+		t.Errorf("stale set-default error on Main: %q", h.app.accountError.Peek())
+	}
+	if h.button("Set as Default").Disabled {
+		t.Error("Main should be selectable as default now that Alt is active")
+	}
+	mu.Lock()
+	gotCalls = calls
+	mu.Unlock()
+	if gotCalls != 1 {
+		t.Errorf("duplicate set-default write ran: calls = %d", gotCalls)
 	}
 	h.checkClean()
 }

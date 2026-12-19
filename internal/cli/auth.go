@@ -571,9 +571,38 @@ type authStatusAccount struct {
 	Live         bool   `json:"live"`
 }
 
+func authStatusEntry(a *store.Account, activeID string, tokenPresent bool) authStatusAccount {
+	return authStatusAccount{
+		ID:           a.ID,
+		Label:        a.Label,
+		Username:     a.Identity.Username,
+		Active:       activeID != "" && a.ID == activeID,
+		TokenPresent: tokenPresent,
+		Live:         a.Live != nil,
+	}
+}
+
+func authStatusResult(activeID string, entries []authStatusAccount, includeHeader bool) cmdResult {
+	var b strings.Builder
+	if includeHeader {
+		fmt.Fprintf(&b, "activeAccount: %s\n", activeID)
+	}
+	for _, entry := range entries {
+		marker := " "
+		if entry.Active {
+			marker = "*"
+		}
+		fmt.Fprintf(&b, "%s %s %s token=%t live=%t\n", marker, entry.ID, entry.Username, entry.TokenPresent, entry.Live)
+	}
+	return cmdResult{
+		data: map[string]any{"activeAccount": activeID, "accounts": entries},
+		text: b.String(),
+	}
+}
+
 func (r *runCtx) cmdAuthStatus(args []string) cmdResult {
 	fs := newFlagSet("auth status")
-	_ = fs.Bool("all", false, "include all accounts")
+	all := fs.Bool("all", false, "check every account")
 	pos, err := parseFlags(fs, args)
 	if err != nil {
 		return cmdResult{err: err}
@@ -593,59 +622,68 @@ func (r *runCtx) cmdAuthStatus(args []string) cmdResult {
 	if err != nil {
 		return cmdResult{err: err}
 	}
-	entries := make([]authStatusAccount, 0, len(accounts))
-	activeExists := false
-	activeHasToken := false
-	for i := range accounts {
-		a := &accounts[i]
-		isActive := activeID != "" && a.ID == activeID
-		_, tokErr := st.Token(a.ID)
-		tokPresent := tokErr == nil
-		entries = append(entries, authStatusAccount{
-			ID:           a.ID,
-			Label:        a.Label,
-			Username:     a.Identity.Username,
-			Active:       isActive,
-			TokenPresent: tokPresent,
-			Live:         a.Live != nil,
-		})
-		if isActive {
-			activeExists = true
-			activeHasToken = tokPresent
+
+	if *all {
+		entries := make([]authStatusAccount, 0, len(accounts))
+		activeExists := false
+		activeHasToken := false
+		for i := range accounts {
+			a := &accounts[i]
+			_, tokErr := st.Token(a.ID)
+			tokPresent := tokErr == nil
+			entry := authStatusEntry(a, activeID, tokPresent)
+			entries = append(entries, entry)
+			if entry.Active {
+				activeExists = true
+				activeHasToken = tokPresent
+			}
 		}
+		var problem string
+		switch {
+		case len(accounts) == 0:
+			problem = "no accounts configured"
+		case activeID == "":
+			problem = "no active account selected"
+		case !activeExists:
+			problem = "active account " + activeID + " not found"
+		case !activeHasToken:
+			problem = "no token for active account " + activeID
+		}
+		if problem != "" {
+			e := apperr.New(apperr.CodeAuthRequired, problem)
+			e.Hint = "run sltk auth login to add an account"
+			e.Details = map[string]any{"accounts": entries}
+			return cmdResult{err: e}
+		}
+		return authStatusResult(activeID, entries, true)
 	}
 
-	var problem string
-	switch {
-	case len(accounts) == 0:
-		problem = "no accounts configured"
-	case activeID == "":
-		problem = "no active account selected"
-	case !activeExists:
-		problem = "active account " + activeID + " not found"
-	case !activeHasToken:
-		problem = "no token for active account " + activeID
+	// Default: report only the selected/active account. Selection follows
+	// --account > SLOBS_TIKTOK_ACCOUNT > stored active > sole account.
+	if len(accounts) == 0 {
+		e := apperr.New(apperr.CodeAuthRequired, "no accounts configured")
+		e.Hint = "run sltk auth login to add an account"
+		e.Details = map[string]any{"accounts": []authStatusAccount{}}
+		return cmdResult{err: e}
 	}
-	if problem != "" {
-		e := apperr.New(apperr.CodeAuthRequired, problem)
+	svc, err := r.service()
+	if err != nil {
+		return cmdResult{err: err}
+	}
+	target, err := svc.ResolveAccount(r.g.Account)
+	if err != nil {
+		return cmdResult{err: err}
+	}
+	_, tokErr := st.Token(target.ID)
+	tokPresent := tokErr == nil
+	entries := []authStatusAccount{authStatusEntry(target, activeID, tokPresent)}
+	if !tokPresent {
+		e := apperr.New(apperr.CodeAuthRequired, "no token for account "+target.ID)
 		e.Hint = "run sltk auth login to add an account"
 		e.Details = map[string]any{"accounts": entries}
 		return cmdResult{err: e}
 	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "activeAccount: %s\n", activeID)
-	for _, entry := range entries {
-		marker := " "
-		if entry.Active {
-			marker = "*"
-		}
-		fmt.Fprintf(&b, "%s %s %s token=%t live=%t\n", marker, entry.ID, entry.Username, entry.TokenPresent, entry.Live)
-	}
-	return cmdResult{
-		data: map[string]any{"activeAccount": activeID, "accounts": entries},
-		text: b.String(),
-	}
+	return authStatusResult(activeID, entries, false)
 }
 
 func (r *runCtx) cmdAuthLogout(args []string) cmdResult {

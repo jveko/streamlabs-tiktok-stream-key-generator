@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -179,7 +181,7 @@ func TestHelpJSONContract(t *testing.T) {
 			}
 		}
 		raw := string(env.Data)
-		for _, want := range []string{"stream", "start", "auth", "login", "SLOBS_TIKTOK_CONFIG_DIR", "SLOBS_TIKTOK_ACCOUNT", "--json"} {
+		for _, want := range []string{"stream", "start", "auth", "login", "SLOBS_TIKTOK_CONFIG_DIR", "SLOBS_TIKTOK_ACCOUNT", "--json", "uncolored", "warnings and chatty notices"} {
 			if !strings.Contains(raw, want) {
 				t.Fatalf("help json missing %q", want)
 			}
@@ -268,7 +270,7 @@ func TestSkillCommand(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit=%d", code)
 	}
-	for _, want := range []string{"sltk", "schemaVersion", "--json", "--yes", "--wait", "--login-id", "stream start"} {
+	for _, want := range []string{"sltk", "schemaVersion", "--json", "--yes", "--wait", "--login-id", "stream start", "uncolored", "warnings and chatty notices"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("skill output missing %q", want)
 		}
@@ -627,5 +629,90 @@ func TestGlobalVersionWinsOverCommand(t *testing.T) {
 	code, out, _ := e.textRun("--version", "accounts", "list")
 	if code != 0 || out != "sltk 1.2.3\n" {
 		t.Fatalf("text code=%d out=%q", code, out)
+	}
+}
+
+const signalHelperEnv = "SLTK_CLI_SIGNAL_HELPER"
+const signalSentinelEnv = "SLTK_CLI_SIGNAL_SENTINEL"
+
+func TestSignalCleanupHelper(t *testing.T) {
+	if os.Getenv(signalHelperEnv) != "1" {
+		return
+	}
+	sentinel := os.Getenv(signalSentinelEnv)
+	ready := make(chan struct{})
+	deps := DefaultDeps("1.2.3")
+	var outBuf, errBuf bytes.Buffer
+	deps.Stdout = &outBuf
+	deps.Stderr = &errBuf
+	deps.Stdin = strings.NewReader("")
+	deps.IsTTY = false
+	deps.Login = func(ctx context.Context, cfg auth.Config, opts auth.LoginOptions) (*auth.ExchangeResult, error) {
+		close(ready)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	codeCh := make(chan int, 1)
+	go func() {
+		codeCh <- Run([]string{"auth", "login", "--json"}, deps)
+	}()
+	select {
+	case <-ready:
+	case <-time.After(2 * time.Second):
+		t.Fatal("helper: fake login did not start")
+	}
+	proc, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.Signal(os.Interrupt); err != nil {
+		t.Fatalf("helper: first interrupt: %v", err)
+	}
+	select {
+	case code := <-codeCh:
+		if code != 130 {
+			t.Fatalf("helper: exit=%d want 130 stderr=%q", code, errBuf.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("helper: Run did not return after first interrupt")
+	}
+	if err := os.WriteFile(sentinel, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// After Run returns the handler must be stopped, so this second interrupt
+	// uses the default disposition and terminates the process.
+	if err := proc.Signal(os.Interrupt); err != nil {
+		t.Fatalf("helper: second interrupt: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	_ = os.WriteFile(sentinel+".ignored", []byte("ignored"), 0o600)
+	t.Fatal("second interrupt was ignored; signal handler was not cleaned up")
+}
+
+func TestSignalHandlerCleanedUpAfterRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("OS signal termination semantics differ on Windows")
+	}
+	dir := t.TempDir()
+	sentinel := filepath.Join(dir, "graceful-ok")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSignalCleanupHelper$")
+	cmd.Env = append(os.Environ(), signalHelperEnv+"=1", signalSentinelEnv+"="+sentinel)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("child hung after signals: %s", out.String())
+	}
+	if _, statErr := os.Stat(sentinel); statErr != nil {
+		t.Fatalf("child did not complete graceful interrupt: %v (err=%v output=%s)", statErr, err, out.String())
+	}
+	if _, statErr := os.Stat(sentinel + ".ignored"); statErr == nil {
+		t.Fatalf("second signal was ignored by lingering handler: %s", out.String())
+	}
+	if err == nil {
+		t.Fatalf("child exited successfully; expected termination by second signal")
 	}
 }

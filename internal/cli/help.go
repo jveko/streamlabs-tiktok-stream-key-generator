@@ -43,9 +43,9 @@ var globalFlagDescs = []flagDesc{
 	{Name: "--yes", Description: "Confirm non-interactive actions (short: -y)"},
 	{Name: "--dry-run", Description: "Preview stream start without starting"},
 	{Name: "--timeout", Description: "Command timeout as a Go duration (for example 30s)", TakesValue: true},
-	{Name: "--no-color", Description: "Disable colored output"},
+	{Name: "--no-color", Description: "Accepted for compatibility; output is currently uncolored"},
 	{Name: "--verbose", Description: "Write diagnostics to stderr"},
-	{Name: "--quiet", Description: "Suppress informational lines (short: -q)"},
+	{Name: "--quiet", Description: "Suppress warnings and chatty notices only; use --json for machine output (short: -q)"},
 	{Name: "--version", Description: "Print the version (short: -v)"},
 	{Name: "--help", Description: "Show help (short: -h)"},
 }
@@ -111,8 +111,8 @@ func commandTree() []commandDesc {
 				{Name: "--path", Description: "Streamlabs Desktop leveldb directory or glob", TakesValue: true},
 				{Name: "--use", Description: "Make the first imported account active"},
 			}},
-			{Name: "status", Description: "Show account token status without network calls", Usage: "sltk auth status [--all]", Flags: []flagDesc{
-				{Name: "--all", Description: "Include all accounts"},
+			{Name: "status", Description: "Show token status for the selected account (or all with --all)", Usage: "sltk auth status [--all]", Flags: []flagDesc{
+				{Name: "--all", Description: "Check every account instead of only the selected/active account"},
 			}},
 			{Name: "logout", Description: "Remove an account and its token", Usage: "sltk auth logout [--all] [--yes] [--force]", Flags: []flagDesc{
 				{Name: "--all", Description: "Remove all accounts"},
@@ -469,6 +469,8 @@ Pass --json (or --ndjson) for exactly one JSON document on stdout:
 - --ndjson emits event lines (for example {"schemaVersion":"1","event":"login.url","url":"..."}) followed by the final envelope.
 - Tokens never appear in output or errors. A stream key only appears in
   stream start data (unless --key-file or --redact) or stream status --show-key.
+- --no-color is accepted for compatibility; output is currently uncolored.
+- --quiet suppresses warnings and chatty notices only; use --json for machine output.
 
 ## Exit codes
 
@@ -541,6 +543,8 @@ Global flags (accepted before or after the command):
   --json, --ndjson, --account <selector>, --config-dir <dir>, --yes/-y,
   --dry-run, --timeout <duration>, --no-color, --verbose, --quiet/-q,
   --version/-v, --help/-h
+  --no-color is accepted for compatibility; output is currently uncolored.
+  --quiet suppresses warnings and chatty notices only; use --json for machine output.
 
 Environment:
   SLOBS_TIKTOK_CONFIG_DIR   Config directory override
@@ -626,9 +630,12 @@ adds every valid account. --use makes the first imported account active.
 `,
 	"auth status": `Usage: sltk auth status [--all]
 
-Checks stored accounts and token presence without network calls. Exits 3
-with auth_required when there are no accounts, the active account is
-missing, or its token is unavailable.
+Checks token presence without network calls. Without --all it reports only
+the selected/active account (--account selector, then SLOBS_TIKTOK_ACCOUNT,
+stored active account, then a sole account; multiple accounts without a
+selection return state_conflict). With --all it reports every account and
+still requires a valid active account with a token. Exits 3 with
+auth_required when no token is available.
 `,
 	"auth logout": `Usage: sltk auth logout [--all] [--yes] [--force]
 

@@ -563,9 +563,29 @@ func Run(args []string, dep *Deps) int {
 
 	baseCtx := context.Background()
 	if remaining[0] != "gui" {
-		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		baseCtx = sigCtx
+		ctx, cancel := context.WithCancel(context.Background())
+		baseCtx = ctx
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		done := make(chan struct{})
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			select {
+			case <-sigCh:
+				// Restore the default disposition before cancelling so a
+				// second SIGINT/SIGTERM terminates a blocked process.
+				signal.Stop(sigCh)
+				cancel()
+			case <-done:
+			}
+		}()
+		defer func() {
+			signal.Stop(sigCh)
+			close(done)
+			cancel()
+			<-finished
+		}()
 	}
 	if g.Timeout > 0 {
 		ctx, cancel := context.WithTimeout(baseCtx, g.Timeout)

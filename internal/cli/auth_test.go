@@ -901,3 +901,93 @@ func TestAuthHelperCancelledByInterrupt(t *testing.T) {
 		t.Fatalf("pending=%+v", pending)
 	}
 }
+
+func TestAuthStatusSingleAndAll(t *testing.T) {
+	e := newTestEnv(t)
+	e.seedAccount("tt-1", "alice", new(true))
+	e.seedAccount("tt-2", "bob", new(true))
+	// seedAccount makes each new account active; tt-2 is active now.
+	code, env, _ := e.jsonRun("auth", "status", "--json")
+	if code != 0 {
+		t.Fatalf("single code=%d err=%+v", code, env.Error)
+	}
+	var data struct {
+		ActiveAccount string `json:"activeAccount"`
+		Accounts      []struct {
+			ID           string `json:"id"`
+			Username     string `json:"username"`
+			Active       bool   `json:"active"`
+			TokenPresent bool   `json:"tokenPresent"`
+		} `json:"accounts"`
+	}
+	decodeData(t, env, &data)
+	if data.ActiveAccount != "tt-2" || len(data.Accounts) != 1 || data.Accounts[0].ID != "tt-2" || data.Accounts[0].Username != "bob" || !data.Accounts[0].Active || !data.Accounts[0].TokenPresent {
+		t.Fatalf("single data=%+v", data)
+	}
+
+	// Global --account selector restricts the report to that account.
+	code, env, _ = e.jsonRun("--account", "tt-1", "auth", "status", "--json")
+	if code != 0 {
+		t.Fatalf("selected code=%d err=%+v", code, env.Error)
+	}
+	decodeData(t, env, &data)
+	if len(data.Accounts) != 1 || data.Accounts[0].ID != "tt-1" || data.Accounts[0].Username != "alice" || data.Accounts[0].Active {
+		t.Fatalf("selected data=%+v", data)
+	}
+
+	// Text mode only reports the selected account.
+	code, out, _ := e.textRun("--account", "tt-1", "auth", "status")
+	if code != 0 || !strings.Contains(out, "tt-1") || strings.Contains(out, "tt-2") {
+		t.Fatalf("selected text code=%d out=%q", code, out)
+	}
+
+	// --all reports every account.
+	code, env, _ = e.jsonRun("auth", "status", "--all", "--json")
+	if code != 0 {
+		t.Fatalf("all code=%d err=%+v", code, env.Error)
+	}
+	decodeData(t, env, &data)
+	if len(data.Accounts) != 2 || data.Accounts[0].ID != "tt-1" || data.Accounts[1].ID != "tt-2" || data.Accounts[0].Active || !data.Accounts[1].Active {
+		t.Fatalf("all data=%+v", data)
+	}
+
+	// Multiple accounts with no active selection: single mode is ambiguous.
+	if err := e.st.SetActiveAccount(""); err != nil {
+		t.Fatal(err)
+	}
+	code, env, _ = e.jsonRun("auth", "status", "--json")
+	if code != 6 || env.Error == nil || env.Error.Code != apperr.CodeStateConflict {
+		t.Fatalf("ambiguous code=%d err=%+v", code, env.Error)
+	}
+	// Explicit selector still works without an active account.
+	code, env, _ = e.jsonRun("--account", "tt-1", "auth", "status", "--json")
+	if code != 0 {
+		t.Fatalf("selected no-active code=%d err=%+v", code, env.Error)
+	}
+	// --all preserves the auth_required contract when no active account exists.
+	code, env, _ = e.jsonRun("auth", "status", "--all", "--json")
+	if code != 3 || env.Error == nil || env.Error.Code != apperr.CodeAuthRequired {
+		t.Fatalf("all no-active code=%d err=%+v", code, env.Error)
+	}
+
+	// Missing token on the selected account is auth_required with that entry.
+	if err := e.st.SetActiveAccount("tt-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteToken("tt-1"); err != nil {
+		t.Fatal(err)
+	}
+	code, env, _ = e.jsonRun("auth", "status", "--json")
+	if code != 3 || env.Error == nil || env.Error.Code != apperr.CodeAuthRequired {
+		t.Fatalf("missing token code=%d err=%+v", code, env.Error)
+	}
+	details := env.Error.Details["accounts"]
+	raw, _ := json.Marshal(details)
+	var entries []struct {
+		ID           string `json:"id"`
+		TokenPresent bool   `json:"tokenPresent"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 1 || entries[0].ID != "tt-1" || entries[0].TokenPresent {
+		t.Fatalf("missing token details=%s err=%v", raw, err)
+	}
+}

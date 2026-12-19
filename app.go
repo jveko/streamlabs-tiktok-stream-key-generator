@@ -121,9 +121,11 @@ type app struct {
 	addBusy    *ui.Signal[bool]
 	importBusy *ui.Signal[bool]
 	loginBusy  *ui.Signal[bool]
+	loginURL   *ui.Signal[string]
 
 	// Account info actions.
 	refreshBusy   *ui.Signal[bool]
+	defaultBusy   *ui.Signal[bool]
 	removeArmed   *ui.Signal[bool]
 	removeBusy    *ui.Signal[bool]
 	accountNotice *ui.Signal[string]
@@ -159,9 +161,12 @@ type app struct {
 	helpOpen     *ui.Signal[bool]
 
 	// Main-thread coordination state.
-	searchCancel   context.CancelFunc
-	searchGen      int
-	selectionEpoch int
+	searchCancel     context.CancelFunc
+	searchGen        int
+	selectionEpoch   int
+	loginCancel      context.CancelFunc
+	loginGen         int
+	setActiveAccount func(id string) error
 }
 
 // newApp builds the GUI model from the store and injects defaults.
@@ -184,6 +189,9 @@ func newApp(svc *core.Service, opts guiOptions) *app {
 	a := &app{
 		svc:  svc,
 		opts: opts,
+		setActiveAccount: func(id string) error {
+			return svc.Store.SetActiveAccount(id)
+		},
 
 		accounts:   ui.NewSignalFunc([]store.Account{}, nil),
 		activeID:   ui.NewSignal(""),
@@ -199,8 +207,10 @@ func newApp(svc *core.Service, opts guiOptions) *app {
 		addBusy:    ui.NewSignal(false),
 		importBusy: ui.NewSignal(false),
 		loginBusy:  ui.NewSignal(false),
+		loginURL:   ui.NewSignal(""),
 
 		refreshBusy:   ui.NewSignal(false),
+		defaultBusy:   ui.NewSignal(false),
 		removeArmed:   ui.NewSignal(false),
 		removeBusy:    ui.NewSignal(false),
 		accountNotice: ui.NewSignal(""),
@@ -659,6 +669,15 @@ func (a *app) accountsPanel() {
 		})
 		a.message(a.addNotice, noticeStyle)
 		a.message(a.addError, errorStyle)
+		ui.Show(func() bool { return a.loginURL.Get() != "" }, func() {
+			ui.Column().Style(s.Gap(2)).Children(func() {
+				ui.Text("If your browser did not open, open or copy this URL:").Style(floorText)
+				ui.Text(a.loginURL).Style(s.FontSize(11))
+			})
+		})
+		ui.Show(a.loginBusy, func() {
+			ui.Button("Cancel Login").OnClick(a.cancelLogin)
+		})
 
 		ui.Text("Account Info").Style(sectionStyle)
 		ui.Show(func() bool { return a.selected.Get() != nil }, func() {
@@ -698,7 +717,7 @@ func (a *app) accountsPanel() {
 				ui.Button("Set as Default").
 					Disabled(func() bool {
 						acct := a.selected.Get()
-						return acct == nil || a.activeID.Get() == acct.ID
+						return acct == nil || a.activeID.Get() == acct.ID || a.defaultBusy.Get()
 					}).
 					OnClick(a.setDefault)
 				ui.Button(func() string {
@@ -972,14 +991,34 @@ func (a *app) loginFromWeb() {
 	c := ui.Current()
 	epoch := a.selectionEpoch
 	label := strings.TrimSpace(a.labelDraft.Peek())
+	if a.loginCancel != nil {
+		a.loginCancel()
+		a.loginCancel = nil
+	}
+	a.loginGen++
+	gen := a.loginGen
+	ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
+	a.loginCancel = cancel
+	a.loginURL.Set("")
 	a.addNotice.Set("Complete the login in your browser, then return here.")
 	a.addError.Set("")
 	a.loginBusy.Set(true)
 	cfg := auth.Config{OpenBrowser: a.opts.OpenBrowser}
+	opts := auth.LoginOptions{
+		Timeout: loginTimeout,
+		OnURL: func(url string) {
+			c.Post(func() {
+				if gen != a.loginGen || !a.loginBusy.Peek() {
+					return
+				}
+				a.loginURL.Set(url)
+				a.addNotice.Set("If your browser did not open, open or copy the login URL below.")
+			})
+		},
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 		defer cancel()
-		res, err := a.opts.Login(ctx, cfg, auth.LoginOptions{Timeout: loginTimeout})
+		res, err := a.opts.Login(ctx, cfg, opts)
 		var added *core.AddedAccount
 		var accounts []store.Account
 		var active string
@@ -999,7 +1038,12 @@ func (a *app) loginFromWeb() {
 			accounts, active, err = a.storeSnapshot()
 		}
 		c.Post(func() {
+			if gen != a.loginGen {
+				return
+			}
+			a.loginCancel = nil
 			a.loginBusy.Set(false)
+			a.loginURL.Set("")
 			if err != nil {
 				a.addNotice.Set("")
 				a.addError.Set(userError(err))
@@ -1015,6 +1059,21 @@ func (a *app) loginFromWeb() {
 			a.applyAccounts(accounts, active, added.Account.ID, true)
 		})
 	}()
+}
+
+func (a *app) cancelLogin() {
+	if !a.loginBusy.Peek() {
+		return
+	}
+	a.loginGen++
+	if a.loginCancel != nil {
+		a.loginCancel()
+		a.loginCancel = nil
+	}
+	a.loginBusy.Set(false)
+	a.loginURL.Set("")
+	a.addError.Set("")
+	a.addNotice.Set("Login cancelled.")
 }
 
 func (a *app) refreshAccount() {
@@ -1060,7 +1119,7 @@ func (a *app) refreshAccount() {
 
 func (a *app) setDefault() {
 	acct := a.selected.Peek()
-	if acct == nil {
+	if acct == nil || a.defaultBusy.Peek() {
 		return
 	}
 	id := acct.ID
@@ -1068,17 +1127,33 @@ func (a *app) setDefault() {
 		return
 	}
 	c := ui.Current()
+	epoch := a.selectionEpoch
 	a.accountNotice.Set("")
 	a.accountError.Set("")
+	a.defaultBusy.Set(true)
 	go func() {
-		err := a.svc.Store.SetActiveAccount(id)
-		active, _ := a.svc.Store.ActiveAccount()
+		err := a.setActiveAccount(id)
+		var accounts []store.Account
+		var active string
+		if err == nil {
+			accounts, active, err = a.storeSnapshot()
+		}
 		c.Post(func() {
+			a.defaultBusy.Set(false)
 			if err != nil {
-				a.accountError.Set(userError(err))
+				if epoch == a.selectionEpoch && a.selectedID.Peek() == id {
+					a.accountError.Set(userError(err))
+				}
 				return
 			}
-			a.activeID.Set(active)
+			if epoch != a.selectionEpoch {
+				a.refreshSelectedPointer(accounts, active)
+				if a.selectedID.Peek() == id {
+					a.accountNotice.Set("Set as default account.")
+				}
+				return
+			}
+			a.applyAccounts(accounts, active, id, false)
 			a.accountNotice.Set("Set as default account.")
 		})
 	}()
