@@ -157,10 +157,26 @@ jobs:
           retention-days: 7
 
   package:
-    name: Package (Linux)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    name: Package (${{ matrix.name }})
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            platform: linux/amd64
+            artifact: package-linux
+          - name: Windows
+            os: ubuntu-24.04
+            platform: windows/amd64
+            artifact: package-windows
+          - name: macOS
+            os: macos-latest
+            platform: darwin/universal
+            artifact: package-macos
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,16 +187,35 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: Build Linux desktop package
-        run: go tool mygo build -platform linux/amd64
+      - name: Install NSIS
+        if: matrix.name == 'Windows'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis
+      - name: Build desktop packages
+        run: go tool mygo build -platform "${{ matrix.platform }}"
+      - name: Stage packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          case "${{ matrix.name }}" in
+            Linux)
+              cp build/linux-amd64/*.deb build/linux-amd64/*.rpm build/linux-amd64/*.tar.gz dist/
+              ;;
+            Windows)
+              cp build/windows-amd64/*-setup-*.exe dist/
+              ;;
+            macOS)
+              cp build/darwin-universal/*.dmg dist/
+              ;;
+          esac
+          ls -lh dist
       - name: Upload package artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-package
-          path: |
-            build/linux-amd64/*.deb
-            build/linux-amd64/*.rpm
-            build/linux-amd64/*.tar.gz
+          name: ${{ matrix.artifact }}
+          path: dist/*
           if-no-files-found: error
           retention-days: 7
 
