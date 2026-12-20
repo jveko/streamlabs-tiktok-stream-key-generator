@@ -1,0 +1,31 @@
+StreamLabs TikTok Stream Key Generator (Go rewrite)
+
+Original project:
+  StreamLabsTikTokStreamKeyGenerator (Python / PySide6)
+  Copyright (C) Loukious
+  https://github.com/Loukious/StreamLabsTikTokStreamKeyGenerator
+  Licensed under the GNU General Public License, version 3.
+
+This Go rewrite:
+  Copyright (C) 2026 jveko and contributors
+  https://github.com/jveko/streamlabs-tiktok-stream-key-generator
+
+This project is a modified version of the original project. It was rewritten
+in Go on 2026-12-20 using the MyGo native UI framework, with a new CLI,
+multi-account storage, security hardening, and an agent-friendly JSON
+interface. The Streamlabs v5 TikTok API flow, local token discovery approach,
+and wire-compatibility details originate from the original project.
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, version 3 of the License.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program. If not, see <https://www.gnu.org/licenses/>.
+
+Streamlabs and TikTok are trademarks of their respective owners. This project
+is unofficial and is not affiliated with or endorsed by Streamlabs or TikTok.
