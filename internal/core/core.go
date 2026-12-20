@@ -660,12 +660,8 @@ func (s *Service) StartStream(ctx context.Context, accountID string, req StartRe
 	})
 	if err != nil {
 		e := apperr.New(apperr.CodeInternal, "stream started but live state could not be saved")
-		e.Hint = "stop the stream using the stream id or clear the stale live state"
-		e.Details = map[string]any{
-			"streamId":  result.ID,
-			"rtmpUrl":   result.RTMP,
-			"streamKey": result.Key,
-		}
+		e.Hint = "the stream is live; recover the key with sltk stream status --show-key --account " + accountID
+		e.Details = map[string]any{"streamId": result.ID}
 		return nil, e
 	}
 

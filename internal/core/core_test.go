@@ -1365,34 +1365,59 @@ func TestStartStream(t *testing.T) {
 		}
 	})
 
-	t.Run("save after start failure exposes recovery details only", func(t *testing.T) {
+	t.Run("save after start failure exposes safe recovery info only", func(t *testing.T) {
 		e := newTestEnv(t)
+		const (
+			token     = "tok-secret-for-recovery-test"
+			rtmpURL   = "rtmp://example/recover/secret-path"
+			streamKey = "key-recovery-secret"
+			streamID  = "stream-1"
+			accountID = "u-alice"
+		)
 		e.saveAccountWithToken(store.Account{
-			ID:       "u-alice",
+			ID:       accountID,
 			Defaults: store.Defaults{Title: "T", Category: "Gaming", CategoryID: "g1"},
-		}, "tok-secret-for-recovery-test")
+		}, token)
 		e.api.infoFn = func(context.Context) (*streamlabs.Info, error) {
 			return eligibleInfo("alice"), nil
 		}
 		e.api.startFn = func(context.Context, string, string, string) (*streamlabs.StartResult, error) {
-			if err := os.Remove(filepath.Join(e.st.Dir(), "accounts", "u-alice.json")); err != nil {
+			if err := os.Remove(filepath.Join(e.st.Dir(), "accounts", accountID+".json")); err != nil {
 				t.Fatalf("remove account for failure injection: %v", err)
 			}
-			return &streamlabs.StartResult{ID: "stream-1", RTMP: "rtmp://example/recover", Key: "key-recovery"}, nil
+			return &streamlabs.StartResult{ID: streamID, RTMP: rtmpURL, Key: streamKey}, nil
 		}
-		out, err := e.svc.StartStream(context.Background(), "u-alice", StartRequest{CategoryID: "g1", Category: "Gaming"})
+		out, err := e.svc.StartStream(context.Background(), accountID, StartRequest{CategoryID: "g1", Category: "Gaming"})
 		if out != nil {
 			t.Fatalf("outcome = %#v, want nil", out)
 		}
 		ae := requireAppErr(t, err, apperr.CodeInternal)
-		if ae.Details["streamId"] != "stream-1" ||
-			ae.Details["rtmpUrl"] != "rtmp://example/recover" ||
-			ae.Details["streamKey"] != "key-recovery" {
-			t.Fatalf("details = %#v", ae.Details)
+		if ae.Message == "" {
+			t.Fatal("error message is empty")
 		}
-		raw, _ := json.Marshal(ae)
-		if strings.Contains(string(raw), "tok-secret-for-recovery-test") {
-			t.Fatalf("error leaked token: %s", raw)
+		if ae.Details["streamId"] != streamID {
+			t.Fatalf("details.streamId = %v, want %q", ae.Details["streamId"], streamID)
+		}
+		if len(ae.Details) != 1 {
+			t.Fatalf("details = %#v, want only streamId", ae.Details)
+		}
+		if !strings.Contains(ae.Hint, "stream status --show-key") {
+			t.Fatalf("hint = %q, want stream status --show-key recovery hint", ae.Hint)
+		}
+		if !strings.Contains(strings.ToLower(ae.Hint), "live") {
+			t.Fatalf("hint = %q, want live-state recovery context", ae.Hint)
+		}
+		if !strings.Contains(ae.Hint, accountID) {
+			t.Fatalf("hint = %q, want account id %q", ae.Hint, accountID)
+		}
+		raw, err := json.Marshal(ae)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		for _, forbidden := range []string{token, rtmpURL, streamKey} {
+			if strings.Contains(string(raw), forbidden) {
+				t.Fatalf("serialized error leaked %q: %s", forbidden, raw)
+			}
 		}
 	})
 
