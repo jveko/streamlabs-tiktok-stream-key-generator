@@ -351,7 +351,7 @@ func (s *Store) ListAccounts() ([]Account, error) {
 			continue
 		}
 		path := filepath.Join(s.accountsDir(), e.Name())
-		data, err := os.ReadFile(path)
+		data, err := readFile(path)
 		if err != nil {
 			continue
 		}
@@ -372,7 +372,7 @@ func (s *Store) GetAccount(id string) (*Account, error) {
 	if err := checkAccountID(id); err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(s.accountPath(id))
+	data, err := readFile(s.accountPath(id))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, apperr.New(apperr.CodeNotFound, "account "+id+" not found")
@@ -476,7 +476,7 @@ func (s *Store) DeleteAccount(id string) error {
 }
 
 func (s *Store) readState() (State, error) {
-	data, err := os.ReadFile(s.statePath())
+	data, err := readFile(s.statePath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return State{}, nil
@@ -541,7 +541,7 @@ func (s *Store) Token(id string) (string, error) {
 		return "", err
 	}
 	path := s.tokenPath(id)
-	data, err := os.ReadFile(path)
+	data, err := readFile(path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", storeErr("cannot read token file", err)
@@ -630,7 +630,7 @@ func (s *Store) MigrateLegacy(cwd string) (bool, string, error) {
 		candidates = append(candidates, dirCandidate)
 	}
 	for _, path := range candidates {
-		data, err := os.ReadFile(path)
+		data, err := readFile(path)
 		if err != nil {
 			continue
 		}
@@ -723,7 +723,7 @@ func (s *Store) GetPendingLogin(loginID string) (*PendingLogin, error) {
 	if !loginIDRe.MatchString(loginID) {
 		return nil, apperr.New(apperr.CodeNotFound, "pending login not found")
 	}
-	data, err := os.ReadFile(s.pendingPath(loginID))
+	data, err := readFile(s.pendingPath(loginID))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, apperr.New(apperr.CodeNotFound, "pending login "+loginID+" not found")
