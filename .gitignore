@@ -1,4 +1,5 @@
 /build/
+/dist/
 /.mygo/
 /.superpowers/
 mygo_windows_*.syso

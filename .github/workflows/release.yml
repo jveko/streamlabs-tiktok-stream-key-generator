@@ -114,7 +114,7 @@ jobs:
             dist_dir="$PWD/dist"
             bin="sltk"
             [ "$goos" = "windows" ] && bin="sltk.exe"
-            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -buildvcs=false -trimpath \
               -ldflags "-s -w -X github.com/jveko/streamlabs-tiktok-stream-key-generator/internal/buildinfo.Version=${version}" \
               -o "$dir/$bin" ./cmd/sltk
             cp LICENSE NOTICE "$dir/"
