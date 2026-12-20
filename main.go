@@ -34,7 +34,7 @@ func appVersion() string {
 	if v := mygo.App.Version(); v != "" {
 		return v
 	}
-	return buildinfo.Version
+	return buildinfo.VersionString()
 }
 
 func runGUI(account, configDir string) error {
