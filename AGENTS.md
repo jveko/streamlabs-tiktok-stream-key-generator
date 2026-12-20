@@ -59,11 +59,15 @@ mise exec -- go tool mygo dev        # GUI with live reload
 mise exec -- go run ./cmd/sltk ...   # CLI
 mise exec -- go test ./...           # all tests (offline, no network/keyring)
 gofmt -l .
+mise exec -- actionlint .github/workflows/*.yml   # also runs via pre-push hook
 mise exec -- go vet ./...
 mise exec -- go tool mygo vet .      # MyGo UI rules + go vet
 CGO_ENABLED=0 mise exec -- go test ./...
 GOOS=windows mise exec -- go build ./cmd/sltk
 ```
+
+Enable the tracked workflow lint hook once per clone:
+`git config core.hooksPath .githooks` (runs `actionlint` on every push).
 
 Do not add third-party dependencies without need; stdlib only. Subagents do
 not commit; the controller integrates and commits. Core packages must not

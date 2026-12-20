@@ -464,6 +464,7 @@ MyGo and its existing transitive modules are required.
 
 ```sh
 gofmt -l .
+actionlint .github/workflows/*.yml
 go vet ./...
 go tool mygo vet .          # Go vet + native UI rules
 go test -count=1 ./...
@@ -472,6 +473,13 @@ CGO_ENABLED=0 go test -count=1 ./...
 GOOS=windows go build ./cmd/sltk
 go build ./...
 go tool mygo build
+```
+
+The repository ships a pre-push hook that runs `actionlint` on every workflow
+file. Enable it once per clone with:
+
+```sh
+git config core.hooksPath .githooks
 ```
 
 Tests are deterministic and offline: Streamlabs API calls are injected via

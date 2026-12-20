@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+shopt -s nullglob
+files=(.github/workflows/*.yml .github/workflows/*.yaml)
+if [ "${#files[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+if command -v actionlint >/dev/null 2>&1; then
+  exec actionlint "${files[@]}"
+fi
+if command -v mise >/dev/null 2>&1; then
+  exec mise exec -- actionlint "${files[@]}"
+fi
+
+echo "pre-push: actionlint not found; install actionlint or run 'mise install'" >&2
+exit 1
