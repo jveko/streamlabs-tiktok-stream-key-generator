@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
@@ -59,38 +58,6 @@ func copyConcealed(text string) (err error) {
 	return writeConcealedText(text)
 }
 
-var (
-	rootStyle = s.Of(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Direction(s.Vertical),
-		s.Padding(12),
-		s.Gap(10),
-	)
-	headerStyle = s.Of(
-		s.Width(s.Fill),
-		s.Direction(s.Horizontal),
-		s.Align(s.Center),
-		s.Gap(8),
-	)
-	titleStyle    = s.Of(s.FontSize(18), s.FontWeight(s.Bold))
-	mutedStyle    = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-	sectionStyle  = s.Of(s.FontSize(14), s.FontWeight(s.Semibold))
-	floorText     = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-	noticeStyle   = s.Of(s.FontSize(12), s.TextColor(s.Palette.Success))
-	errorStyle    = s.Of(s.FontSize(12), s.TextColor(s.Palette.Danger))
-	panelStyle    = s.Of(s.Padding(12), s.Gap(8), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8))
-	leftStyle     = s.Of(panelStyle, s.Width(360), s.NoShrink(true))
-	rightStyle    = s.Of(panelStyle, s.Grow(1), s.MinWidth(0))
-	rowStyle      = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8))
-	wrapRowStyle  = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Wrap(true))
-	accountRow    = s.Of(s.Padding(6, 8), s.Radius(6), s.Gap(4), s.Hover(s.Background(s.Palette.SurfaceHover)))
-	accountChosen = s.Of(s.Background(s.Palette.Selection), s.Hover(s.Background(s.Palette.Selection)))
-	mainRowStyle  = s.Of(s.Grow(1), s.Direction(s.Horizontal), s.Align(s.Stretch), s.Gap(12))
-	fieldStyle    = s.Of(s.Width(s.Fill))
-	liveBadge     = s.Of(s.Background(s.Palette.Danger), s.TextColor(s.Palette.AccentText))
-)
-
 type categorySuggestion struct {
 	Category streamlabs.Category
 	Key      string
@@ -99,6 +66,18 @@ type categorySuggestion struct {
 type tokenCheckKey struct {
 	ID  string
 	Seq int
+}
+
+// liveReview is the preflight confirmation shown before starting a stream.
+type liveReview struct {
+	AccountID    string
+	AccountTitle string
+	Username     string
+	Title        string
+	Category     string
+	Audience     string
+	Eligibility  string
+	Req          core.StartRequest
 }
 
 // app holds the GUI's model signals and its service.
@@ -113,47 +92,57 @@ type app struct {
 	hasToken   *ui.Signal[bool]
 	tokenTick  *ui.Signal[int]
 
-	// Add-account form.
-	tokenDraft *ui.Signal[string]
-	labelDraft *ui.Signal[string]
-	addNotice  *ui.Signal[string]
-	addError   *ui.Signal[string]
-	addBusy    *ui.Signal[bool]
-	importBusy *ui.Signal[bool]
-	loginBusy  *ui.Signal[bool]
-	loginURL   *ui.Signal[string]
+	// Add-account flows (onboarding and Add Account dialog).
+	tokenDraft    *ui.Signal[string]
+	labelDraft    *ui.Signal[string]
+	addNotice     *ui.Signal[string]
+	addError      *ui.Signal[string]
+	addWarning    *ui.Signal[string]
+	tokenFieldErr *ui.Signal[string]
+	addBusy       *ui.Signal[bool]
+	importBusy    *ui.Signal[bool]
+	loginBusy     *ui.Signal[bool]
+	loginURL      *ui.Signal[string]
+	advancedOpen  *ui.Signal[bool]
+	addDialogOpen *ui.Signal[bool]
 
-	// Account info actions.
-	refreshBusy   *ui.Signal[bool]
-	defaultBusy   *ui.Signal[bool]
-	removeArmed   *ui.Signal[bool]
-	removeBusy    *ui.Signal[bool]
-	accountNotice *ui.Signal[string]
-	accountError  *ui.Signal[string]
+	// Account actions.
+	refreshBusy    *ui.Signal[bool]
+	defaultBusy    *ui.Signal[bool]
+	removeBusy     *ui.Signal[bool]
+	removeOpen     *ui.Signal[bool]
+	accountNotice  *ui.Signal[string]
+	accountError   *ui.Signal[string]
+	accountWarning *ui.Signal[string]
 
 	// Stream details.
-	title        *ui.Signal[string]
-	category     *ui.Signal[string]
-	categoryID   *ui.Signal[string]
-	mature       *ui.Signal[bool]
-	suggestions  *ui.Signal[[]categorySuggestion]
-	searchBusy   *ui.Signal[bool]
-	searchNote   *ui.Signal[string]
-	searchError  *ui.Signal[string]
-	configBusy   *ui.Signal[bool]
-	configNotice *ui.Signal[string]
-	configError  *ui.Signal[string]
+	title       *ui.Signal[string]
+	category    *ui.Signal[string]
+	categoryID  *ui.Signal[string]
+	mature      *ui.Signal[bool]
+	suggestions *ui.Signal[[]categorySuggestion]
+	searchBusy  *ui.Signal[bool]
+	searchNote  *ui.Signal[string]
+	searchError *ui.Signal[string]
+	configBusy  *ui.Signal[bool]
+	configError *ui.Signal[string]
 
 	// Stream control/output.
+	previewBusy  *ui.Signal[bool]
 	liveBusy     *ui.Signal[bool]
 	stopBusy     *ui.Signal[bool]
 	streamURL    *ui.Signal[string]
 	streamKey    *ui.Signal[string]
 	streamNotice *ui.Signal[string]
 	streamError  *ui.Signal[string]
-	copyNotice   *ui.Signal[string]
+	revealKey    *ui.Signal[bool]
+	liveTick     *ui.Signal[int]
+	reviewOpen   *ui.Signal[bool]
+	review       *ui.Signal[*liveReview]
+	reviewError  *ui.Signal[string]
+	endOpen      *ui.Signal[bool]
 
-	// Update check and inline help.
+	// Help and update check.
 	updateBusy   *ui.Signal[bool]
 	updateNotice *ui.Signal[string]
 	updateError  *ui.Signal[string]
@@ -167,6 +156,7 @@ type app struct {
 	loginCancel      context.CancelFunc
 	loginGen         int
 	setActiveAccount func(id string) error
+	restoredLive     map[string]bool
 }
 
 // newApp builds the GUI model from the store and injects defaults.
@@ -200,41 +190,51 @@ func newApp(svc *core.Service, opts guiOptions) *app {
 		hasToken:   ui.NewSignal(false),
 		tokenTick:  ui.NewSignal(0),
 
-		tokenDraft: ui.NewSignal(""),
-		labelDraft: ui.NewSignal(""),
-		addNotice:  ui.NewSignal(""),
-		addError:   ui.NewSignal(""),
-		addBusy:    ui.NewSignal(false),
-		importBusy: ui.NewSignal(false),
-		loginBusy:  ui.NewSignal(false),
-		loginURL:   ui.NewSignal(""),
+		tokenDraft:    ui.NewSignal(""),
+		labelDraft:    ui.NewSignal(""),
+		addNotice:     ui.NewSignal(""),
+		addError:      ui.NewSignal(""),
+		addWarning:    ui.NewSignal(""),
+		tokenFieldErr: ui.NewSignal(""),
+		addBusy:       ui.NewSignal(false),
+		importBusy:    ui.NewSignal(false),
+		loginBusy:     ui.NewSignal(false),
+		loginURL:      ui.NewSignal(""),
+		advancedOpen:  ui.NewSignal(false),
+		addDialogOpen: ui.NewSignal(false),
 
-		refreshBusy:   ui.NewSignal(false),
-		defaultBusy:   ui.NewSignal(false),
-		removeArmed:   ui.NewSignal(false),
-		removeBusy:    ui.NewSignal(false),
-		accountNotice: ui.NewSignal(""),
-		accountError:  ui.NewSignal(""),
+		refreshBusy:    ui.NewSignal(false),
+		defaultBusy:    ui.NewSignal(false),
+		removeBusy:     ui.NewSignal(false),
+		removeOpen:     ui.NewSignal(false),
+		accountNotice:  ui.NewSignal(""),
+		accountError:   ui.NewSignal(""),
+		accountWarning: ui.NewSignal(""),
 
-		title:        ui.NewSignal(""),
-		category:     ui.NewSignal(""),
-		categoryID:   ui.NewSignal(""),
-		mature:       ui.NewSignal(false),
-		suggestions:  ui.NewSignalFunc([]categorySuggestion{}, nil),
-		searchBusy:   ui.NewSignal(false),
-		searchNote:   ui.NewSignal(""),
-		searchError:  ui.NewSignal(""),
-		configBusy:   ui.NewSignal(false),
-		configNotice: ui.NewSignal(""),
-		configError:  ui.NewSignal(""),
+		title:       ui.NewSignal(""),
+		category:    ui.NewSignal(""),
+		categoryID:  ui.NewSignal(""),
+		mature:      ui.NewSignal(false),
+		suggestions: ui.NewSignalFunc([]categorySuggestion{}, nil),
+		searchBusy:  ui.NewSignal(false),
+		searchNote:  ui.NewSignal(""),
+		searchError: ui.NewSignal(""),
+		configBusy:  ui.NewSignal(false),
+		configError: ui.NewSignal(""),
 
+		previewBusy:  ui.NewSignal(false),
 		liveBusy:     ui.NewSignal(false),
 		stopBusy:     ui.NewSignal(false),
 		streamURL:    ui.NewSignal(""),
 		streamKey:    ui.NewSignal(""),
 		streamNotice: ui.NewSignal(""),
 		streamError:  ui.NewSignal(""),
-		copyNotice:   ui.NewSignal(""),
+		revealKey:    ui.NewSignal(false),
+		liveTick:     ui.NewSignal(0),
+		reviewOpen:   ui.NewSignal(false),
+		review:       ui.NewSignal[*liveReview](nil),
+		reviewError:  ui.NewSignal(""),
+		endOpen:      ui.NewSignal(false),
 
 		updateBusy:   ui.NewSignal(false),
 		updateNotice: ui.NewSignal(""),
@@ -244,6 +244,12 @@ func newApp(svc *core.Service, opts guiOptions) *app {
 	}
 
 	accounts, active, err := a.storeSnapshot()
+	a.restoredLive = map[string]bool{}
+	for _, acct := range accounts {
+		if acct.Live != nil {
+			a.restoredLive[acct.ID] = true
+		}
+	}
 	a.applyAccounts(accounts, active, opts.InitialAccount, true)
 	if err != nil {
 		a.accountError.Set(userError(err))
@@ -373,10 +379,12 @@ func (a *app) reconcileStreamFields(accounts []store.Account, accountID string) 
 	if !ok || acct.Live == nil {
 		a.streamURL.Set("")
 		a.streamKey.Set("")
+		a.revealKey.Set(false)
 		return true
 	}
 	a.streamURL.Set(acct.Live.RTMP)
 	a.streamKey.Set(acct.Live.Key)
+	a.revealKey.Set(false)
 	return true
 }
 
@@ -388,17 +396,21 @@ func (a *app) loadAccount(acct store.Account) {
 	a.selected.Set(&cp)
 	a.hasToken.Set(false)
 	a.tokenTick.Update(func(n int) int { return n + 1 })
-	a.removeArmed.Set(false)
 	a.accountNotice.Set("")
 	a.accountError.Set("")
+	a.accountWarning.Set("")
 	a.streamNotice.Set("")
 	a.streamError.Set("")
-	a.copyNotice.Set("")
+	a.reviewOpen.Set(false)
+	a.review.Set(nil)
+	a.reviewError.Set("")
+	a.endOpen.Set(false)
+	a.removeOpen.Set(false)
+	a.revealKey.Set(false)
 	a.searchNote.Set("")
 	a.searchError.Set("")
 	a.searchBusy.Set(false)
 	a.suggestions.Set([]categorySuggestion{})
-	a.configNotice.Set("")
 	a.configError.Set("")
 	a.configBusy.Set(false)
 
@@ -446,15 +458,20 @@ func (a *app) clearSelection() {
 	a.searchBusy.Set(false)
 	a.streamURL.Set("")
 	a.streamKey.Set("")
-	a.removeArmed.Set(false)
+	a.revealKey.Set(false)
+	a.removeOpen.Set(false)
 	a.removeBusy.Set(false)
 	a.refreshBusy.Set(false)
+	a.defaultBusy.Set(false)
 	a.accountNotice.Set("")
 	a.accountError.Set("")
+	a.accountWarning.Set("")
 	a.streamNotice.Set("")
 	a.streamError.Set("")
-	a.copyNotice.Set("")
-	a.configNotice.Set("")
+	a.reviewOpen.Set(false)
+	a.review.Set(nil)
+	a.reviewError.Set("")
+	a.endOpen.Set(false)
 	a.configError.Set("")
 	a.configBusy.Set(false)
 	a.hasToken.Set(false)
@@ -471,7 +488,10 @@ func (a *app) cancelSearch() {
 }
 
 func (a *app) selectAccount(id string) {
-	if id == a.selectedID.Peek() {
+	if id == "" {
+		return
+	}
+	if cur := a.selected.Peek(); cur != nil && cur.ID == id {
 		return
 	}
 	if acct, ok := findAccountExact(a.accounts.Peek(), id); ok {
@@ -489,11 +509,38 @@ func accountTitle(a store.Account) string {
 	return a.ID
 }
 
+func accountHeading(a store.Account) string {
+	if strings.TrimSpace(a.Label) != "" {
+		return a.Label
+	}
+	if a.Identity.Username != "" {
+		return "@" + a.Identity.Username
+	}
+	return a.ID
+}
+
 func usernameText(a store.Account) string {
 	if a.Identity.Username == "" {
 		return "unknown"
 	}
 	return "@" + a.Identity.Username
+}
+
+func handleText(a store.Account) string {
+	if a.Identity.Username != "" {
+		return "@" + a.Identity.Username
+	}
+	return accountTitle(a)
+}
+
+func accountDescriptor(a store.Account) string {
+	if strings.TrimSpace(a.Label) != "" && a.Identity.Username != "" {
+		return a.Label + " (@" + a.Identity.Username + ")"
+	}
+	if a.Identity.Username != "" {
+		return "@" + a.Identity.Username
+	}
+	return accountTitle(a)
 }
 
 func statusText(a store.Account) string {
@@ -503,24 +550,39 @@ func statusText(a store.Account) string {
 	return a.Eligibility.ApplicationStatus
 }
 
-func canGoLiveText(acct *store.Account) string {
-	if acct == nil || acct.Eligibility.CanBeLive == nil {
-		return "Can go live: unknown"
-	}
-	if *acct.Eligibility.CanBeLive {
-		return "Can go live: yes"
-	}
-	return "Can go live: no"
-}
-
-func eligibilityShort(a store.Account) string {
-	if a.Eligibility.CanBeLive == nil {
-		return "eligibility unknown"
+func eligibilityInfo(a *store.Account) (label string, tone noticeTone) {
+	if a == nil || a.Eligibility.CanBeLive == nil {
+		return "Not checked", toneNeutral
 	}
 	if *a.Eligibility.CanBeLive {
-		return "eligible"
+		return "Eligible", toneSuccess
 	}
-	return "not eligible"
+	return "Not eligible", toneWarning
+}
+
+func accountMeta(a *store.Account) string {
+	if a == nil {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if a.Eligibility.ApplicationStatus != "" {
+		parts = append(parts, "Application status: "+a.Eligibility.ApplicationStatus)
+	}
+	if a.Eligibility.CheckedAt != "" {
+		parts = append(parts, "Last checked: "+formatTimestamp(a.Eligibility.CheckedAt))
+	}
+	if a.Identity.Source != "" {
+		parts = append(parts, "Source: "+a.Identity.Source)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatTimestamp(value string) string {
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return value
+	}
+	return t.Format("2006-01-02 15:04:05")
 }
 
 func accountCanGoLive(a *store.Account) bool {
@@ -547,7 +609,7 @@ func makeSuggestions(categories []streamlabs.Category) []categorySuggestion {
 		limit = 8
 	}
 	out := make([]categorySuggestion, 0, limit)
-	for i := 0; i < limit; i++ {
+	for i := range limit {
 		c := categories[i]
 		out = append(out, categorySuggestion{
 			Category: c,
@@ -557,59 +619,20 @@ func makeSuggestions(categories []streamlabs.Category) []categorySuggestion {
 	return out
 }
 
-func (a *app) message(sig *ui.Signal[string], st s.Attr) {
-	ui.Show(func() bool { return sig.Get() != "" }, func() {
-		ui.Text(sig).Style(st)
-	})
-}
-
-// view makes the window's interface once. State is observed through
-// bindings and handlers.
-func (a *app) view() {
-	ui.Watch(func() tokenCheckKey {
-		return tokenCheckKey{ID: a.selectedID.Get(), Seq: a.tokenTick.Get()}
-	}, func(k, _ tokenCheckKey) {
-		a.watchSelectionToken(k.ID)
-	})
-	ui.Column().Style(rootStyle).Children(func() {
-		ui.Row().Style(headerStyle).Children(func() {
-			ui.Text(windowTitle).Style(titleStyle)
-			if a.opts.Version != "" {
-				ui.Text("v" + a.opts.Version).Style(mutedStyle)
-			}
-			ui.Spacer()
-			ui.Button("Help").OnClick(func() { a.helpOpen.Set(true) })
-			ui.Button("Open Live Monitor").OnClick(func() { ui.Current().OpenURL(liveMonitorURL) })
-			ui.Button("Check for Updates").Disabled(func() bool { return a.updateBusy.Get() }).OnClick(a.checkForUpdates)
-		})
-		ui.Show(a.helpOpen, func() {
-			ui.Column().Style(s.Padding(10), s.Gap(6), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8)).Children(func() {
-				ui.Text(helpText).Style(s.FontSize(12))
-				ui.Row().Style(wrapRowStyle).Children(func() {
-					ui.Button("Close Help").OnClick(func() { a.helpOpen.Set(false) })
-				})
-			})
-		})
-		ui.Show(func() bool { return a.updateError.Get() != "" }, func() {
-			ui.Text(a.updateError).Style(errorStyle)
-		})
-		ui.Show(func() bool { return a.updateNotice.Get() != "" }, func() {
-			ui.Row().Style(wrapRowStyle).Children(func() {
-				ui.Text(a.updateNotice).Style(noticeStyle)
-				ui.Show(func() bool { return a.updateURL.Get() != "" }, func() {
-					ui.Button("Open Update Page").OnClick(func() {
-						if url := a.updateURL.Peek(); url != "" {
-							ui.Current().OpenURL(url)
-						}
-					})
-				})
-			})
-		})
-		ui.Row().Style(mainRowStyle).Children(func() {
-			a.accountsPanel()
-			a.rightPanel()
-		})
-	})
+func warningsText(warnings []apperr.Warning) string {
+	if len(warnings) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(warnings))
+	seen := make(map[string]bool, len(warnings))
+	for _, w := range warnings {
+		msg := strings.TrimSpace(w.Message)
+		if msg != "" && !seen[msg] {
+			seen[msg] = true
+			parts = append(parts, msg)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // watchSelectionToken verifies that the selected account still has a token.
@@ -631,265 +654,61 @@ func (a *app) watchSelectionToken(id string) {
 	}()
 }
 
-func (a *app) accountsPanel() {
-	ui.Column().Style(leftStyle).Children(func() {
-		ui.Text("Accounts").Style(sectionStyle)
-		ui.Show(func() bool { return len(a.accounts.Get()) == 0 }, func() {
-			ui.Text("No accounts yet — add one below.").Style(mutedStyle)
-		}, func() {
-			ui.Column().Style(s.Gap(4)).Children(func() {
-				ui.For(a.accounts, func(acct store.Account) string { return acct.ID }, func(acct store.Account) {
-					a.accountRow(acct)
-				})
-			})
-		})
-
-		ui.Text("Add Account").Style(sectionStyle)
-		ui.TextInput(a.tokenDraft).
-			Password(true).
-			Placeholder("Access token (hidden)").
-			Label("Access Token").
-			Key("token-input").
-			Style(fieldStyle)
-		ui.TextInput(a.labelDraft).
-			Placeholder("Label (optional)").
-			Label("Account Label").
-			Key("label-input").
-			Style(fieldStyle)
-		ui.Row().Style(wrapRowStyle).Children(func() {
-			ui.PrimaryButton("Add Token").
-				Disabled(func() bool { return a.addBusy.Get() || a.importBusy.Get() || a.loginBusy.Get() }).
-				OnClick(a.addToken)
-			ui.Button("Load from PC").
-				Disabled(func() bool { return a.addBusy.Get() || a.importBusy.Get() || a.loginBusy.Get() }).
-				OnClick(a.loadFromPC)
-			ui.Button("Login from Web").
-				Disabled(func() bool { return a.addBusy.Get() || a.importBusy.Get() || a.loginBusy.Get() }).
-				OnClick(a.loginFromWeb)
-		})
-		a.message(a.addNotice, noticeStyle)
-		a.message(a.addError, errorStyle)
-		ui.Show(func() bool { return a.loginURL.Get() != "" }, func() {
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text("If your browser did not open, open or copy this URL:").Style(floorText)
-				ui.Text(a.loginURL).Style(s.FontSize(11))
-			})
-		})
-		ui.Show(a.loginBusy, func() {
-			ui.Button("Cancel Login").OnClick(a.cancelLogin)
-		})
-
-		ui.Text("Account Info").Style(sectionStyle)
-		ui.Show(func() bool { return a.selected.Get() != nil }, func() {
-			ui.Column().Style(s.Gap(2)).Children(func() {
-				ui.Text(func() string {
-					acct := a.selected.Get()
-					if acct == nil {
-						return ""
-					}
-					return "Username: " + usernameText(*acct)
-				})
-				ui.Text(func() string {
-					acct := a.selected.Get()
-					if acct == nil {
-						return ""
-					}
-					return "Application status: " + statusText(*acct)
-				})
-				ui.Text(func() string {
-					return canGoLiveText(a.selected.Get())
-				})
-				ui.Text(func() string {
-					acct := a.selected.Get()
-					if acct == nil {
-						return ""
-					}
-					return "Account ID: " + acct.ID
-				})
-			})
-			ui.Row().Style(wrapRowStyle).Children(func() {
-				ui.Button("Refresh").
-					Disabled(func() bool {
-						acct := a.selected.Get()
-						return acct == nil || a.refreshBusy.Get()
-					}).
-					OnClick(a.refreshAccount)
-				ui.Button("Set as Default").
-					Disabled(func() bool {
-						acct := a.selected.Get()
-						return acct == nil || a.activeID.Get() == acct.ID || a.defaultBusy.Get()
-					}).
-					OnClick(a.setDefault)
-				ui.Button(func() string {
-					if a.removeArmed.Get() {
-						return "Confirm Remove"
-					}
-					return "Remove"
-				}).
-					Disabled(func() bool {
-						acct := a.selected.Get()
-						return acct == nil || a.removeBusy.Get()
-					}).
-					OnClick(a.removeSelected)
-			})
-		}, func() {
-			ui.Text("Select or add an account to see its details.").Style(mutedStyle)
-		})
-		a.message(a.accountNotice, noticeStyle)
-		a.message(a.accountError, errorStyle)
-	})
-}
-
-func (a *app) accountRow(acct store.Account) {
-	title := accountTitle(acct)
-	ui.Row().Style(accountRow, s.When(func() bool {
-		return a.selectedID.Get() == acct.ID
-	}, accountChosen)).
-		Label("Account: " + title).
-		Key("account-" + acct.ID).
-		OnClick(func() { a.selectAccount(acct.ID) }).
-		Children(func() {
-			ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-				ui.Row().Style(wrapRowStyle).Children(func() {
-					ui.Text(title).Style(s.FontWeight(s.Medium))
-					if acct.Identity.Username != "" {
-						ui.Text(usernameText(acct)).Style(floorText)
-					}
-				})
-				ui.Row().Style(wrapRowStyle).Children(func() {
-					ui.Show(func() bool { return a.activeID.Get() == acct.ID }, func() {
-						ui.Badge("Default")
-					})
-					if acct.Live != nil {
-						ui.Badge("LIVE").Style(liveBadge)
-					}
-					ui.Text(eligibilityShort(acct)).Style(floorText)
-				})
-			})
-		})
-}
-
-func (a *app) rightPanel() {
-	ui.Column().Style(rightStyle).Children(func() {
-		ui.Text("Stream Details").Style(sectionStyle)
-		ui.Column().Style(s.Gap(8)).Children(func() {
-			ui.TextInput(a.title).
-				Placeholder("Stream title").
-				Label("Stream Title").
-				Key("title-input").
-				Style(fieldStyle)
-			ui.Row().Style(rowStyle).Children(func() {
-				ui.TextInput(a.category).
-					Placeholder("Category name").
-					OnChange(func() {
-						a.categoryID.Set("")
-						a.cancelSearch()
-						a.suggestions.Set([]categorySuggestion{})
-						a.searchNote.Set("")
-						a.searchError.Set("")
-					}).
-					Label("Category").
-					Key("category-input").
-					Style(s.Grow(1), s.MinWidth(0))
-				ui.Button("Search").
-					Disabled(func() bool {
-						acct := a.selected.Get()
-						return acct == nil || a.searchBusy.Get()
-					}).
-					OnClick(a.searchCategories)
-			})
-			a.message(a.searchNote, floorText)
-			a.message(a.searchError, errorStyle)
-			ui.Show(func() bool { return len(a.suggestions.Get()) > 0 }, func() {
-				ui.Row().Style(wrapRowStyle).Children(func() {
-					ui.For(a.suggestions, func(sug categorySuggestion) string { return sug.Key }, func(sug categorySuggestion) {
-						ui.Button(sug.Category.FullName).
-							Key("suggestion-" + sug.Key).
-							OnClick(func() { a.chooseCategory(sug.Category) })
-					})
-				})
-			})
-			ui.Checkbox(a.mature, "Enable mature content").Key("mature-checkbox")
-			ui.Button("Save Config").
-				Disabled(func() bool {
-					acct := a.selected.Get()
-					return acct == nil || a.configBusy.Get()
-				}).
-				OnClick(a.saveConfig)
-			a.message(a.configNotice, noticeStyle)
-			a.message(a.configError, errorStyle)
-		})
-
-		ui.Text("Stream Control").Style(sectionStyle)
-		ui.Column().Style(s.Gap(8)).Children(func() {
-			ui.Row().Style(wrapRowStyle).Children(func() {
-				ui.PrimaryButton("Go Live").
-					Disabled(func() bool { return !a.canGoLive() }).
-					OnClick(a.goLive)
-				ui.Button("End Live").
-					Disabled(func() bool { return !a.canEndLive() }).
-					OnClick(a.endLive)
-			})
-			ui.Row().Style(rowStyle).Children(func() {
-				ui.TextInput(a.streamURL).
-					ReadOnly(true).
-					Placeholder("Stream URL").
-					Label("Stream URL").
-					Key("stream-url").
-					Style(s.Grow(1), s.MinWidth(0))
-				ui.Button("Copy URL").
-					Disabled(func() bool { return a.streamURL.Get() == "" }).
-					OnClick(a.copyURL)
-			})
-			ui.Row().Style(rowStyle).Children(func() {
-				ui.TextInput(a.streamKey).
-					ReadOnly(true).
-					Placeholder("Stream Key").
-					Label("Stream Key").
-					Key("stream-key").
-					Style(s.Grow(1), s.MinWidth(0))
-				ui.Button("Copy Key").
-					Disabled(func() bool { return a.streamKey.Get() == "" }).
-					OnClick(a.copyKey)
-			})
-			a.message(a.streamNotice, noticeStyle)
-			a.message(a.streamError, errorStyle)
-			a.message(a.copyNotice, noticeStyle)
-		})
-	})
-}
-
-func (a *app) canGoLive() bool {
-	acct := a.selected.Get()
-	if acct == nil || !a.hasToken.Get() || a.liveBusy.Get() || a.stopBusy.Get() || acct.Live != nil {
-		return false
+func (a *app) resetAddState() {
+	if a.loginCancel != nil {
+		a.loginGen++
+		a.loginCancel()
+		a.loginCancel = nil
 	}
-	return accountCanGoLive(acct)
+	a.loginBusy.Set(false)
+	a.loginURL.Set("")
+	a.tokenDraft.Set("")
+	a.labelDraft.Set("")
+	a.addNotice.Set("")
+	a.addError.Set("")
+	a.addWarning.Set("")
+	a.tokenFieldErr.Set("")
+	a.advancedOpen.Set(false)
 }
 
-func (a *app) canEndLive() bool {
-	acct := a.selected.Get()
-	if acct == nil || acct.Live == nil || a.liveBusy.Get() || a.stopBusy.Get() {
-		return false
+func (a *app) setAddOutcome(msg, warn string) {
+	a.addError.Set("")
+	a.addNotice.Set(msg)
+	a.addWarning.Set(warn)
+	a.accountError.Set("")
+	a.accountNotice.Set(msg)
+	a.accountWarning.Set(warn)
+	a.tokenFieldErr.Set("")
+	a.tokenDraft.Set("")
+	a.labelDraft.Set("")
+	if a.addDialogOpen.Peek() {
+		a.addDialogOpen.Set(false)
+	} else {
+		a.addNotice.Set("")
+		a.addWarning.Set("")
 	}
-	return true
+	a.advancedOpen.Set(false)
 }
 
 func (a *app) addToken() {
-	if a.addBusy.Peek() {
+	if a.addBusy.Peek() || a.importBusy.Peek() || a.loginBusy.Peek() {
 		return
 	}
 	token := strings.TrimSpace(a.tokenDraft.Peek())
 	label := strings.TrimSpace(a.labelDraft.Peek())
-	if token == "" {
-		a.addNotice.Set("")
-		a.addError.Set("Token is required.")
-		return
-	}
-	c := ui.Current()
-	epoch := a.selectionEpoch
 	a.addNotice.Set("")
 	a.addError.Set("")
+	a.addWarning.Set("")
+	if token == "" {
+		if a.tokenFieldErr.Peek() != "Token is required." {
+			a.tokenFieldErr.Set("Token is required.")
+			ui.Current().Announce("Token is required.")
+		}
+		return
+	}
+	a.tokenFieldErr.Set("")
+	c := ui.Current()
+	epoch := a.selectionEpoch
 	a.addBusy.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
@@ -907,34 +726,37 @@ func (a *app) addToken() {
 				a.addError.Set(userError(err))
 				return
 			}
-			a.tokenDraft.Set("")
-			a.labelDraft.Set("")
 			title := accountTitle(added.Account)
 			msg := "Account updated: " + title
 			if added.Created {
 				msg = "Account added: " + title
 			}
-			if len(added.Warnings) > 0 {
-				msg += " (" + added.Warnings[0].Message + ")"
-			}
-			a.addNotice.Set(msg)
+			warn := warningsText(added.Warnings)
 			if epoch != a.selectionEpoch {
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
+				a.addNotice.Set(msg)
+				a.addWarning.Set(warn)
+				clearString(a.tokenDraft, a.labelDraft)
+				a.tokenFieldErr.Set("")
+				announceOutcome(c, msg, warn)
 				return
 			}
 			a.applyAccounts(accounts, active, added.Account.ID, true)
+			a.setAddOutcome(msg, warn)
+			announceOutcome(c, msg, warn)
 		})
 	}()
 }
 
 func (a *app) loadFromPC() {
-	if a.importBusy.Peek() {
+	if a.importBusy.Peek() || a.addBusy.Peek() || a.loginBusy.Peek() {
 		return
 	}
 	c := ui.Current()
 	epoch := a.selectionEpoch
 	a.addNotice.Set("")
 	a.addError.Set("")
+	a.addWarning.Set("")
 	a.importBusy.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
@@ -966,13 +788,22 @@ func (a *app) loadFromPC() {
 				if len(res.Invalid) > 0 {
 					msg += fmt.Sprintf(" %d token(s) could not be imported.", len(res.Invalid))
 				}
-				a.addNotice.Set(msg)
+				var warnings []apperr.Warning
+				for _, added := range res.Added {
+					warnings = append(warnings, added.Warnings...)
+				}
+				warn := warningsText(warnings)
 				target := res.Added[0].Account.ID
 				if epoch != a.selectionEpoch {
 					a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
+					a.addNotice.Set(msg)
+					a.addWarning.Set(warn)
+					announceOutcome(c, msg, warn)
 					return
 				}
 				a.applyAccounts(accounts, active, target, true)
+				a.setAddOutcome(msg, warn)
+				announceOutcome(c, msg, warn)
 			case len(res.Invalid) > 0:
 				a.addError.Set("Could not import local token(s): " + res.Invalid[0].Message)
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
@@ -985,7 +816,7 @@ func (a *app) loadFromPC() {
 }
 
 func (a *app) loginFromWeb() {
-	if a.loginBusy.Peek() {
+	if a.loginBusy.Peek() || a.addBusy.Peek() || a.importBusy.Peek() {
 		return
 	}
 	c := ui.Current()
@@ -1000,8 +831,9 @@ func (a *app) loginFromWeb() {
 	ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 	a.loginCancel = cancel
 	a.loginURL.Set("")
-	a.addNotice.Set("Complete the login in your browser, then return here.")
+	a.addNotice.Set("")
 	a.addError.Set("")
+	a.addWarning.Set("")
 	a.loginBusy.Set(true)
 	cfg := auth.Config{OpenBrowser: a.opts.OpenBrowser}
 	opts := auth.LoginOptions{
@@ -1012,7 +844,6 @@ func (a *app) loginFromWeb() {
 					return
 				}
 				a.loginURL.Set(url)
-				a.addNotice.Set("If your browser did not open, open or copy the login URL below.")
 			})
 		},
 	}
@@ -1046,17 +877,24 @@ func (a *app) loginFromWeb() {
 			a.loginURL.Set("")
 			if err != nil {
 				a.addNotice.Set("")
+				a.addWarning.Set("")
 				a.addError.Set(userError(err))
 				return
 			}
-			a.labelDraft.Set("")
 			title := accountTitle(added.Account)
-			a.addNotice.Set("Logged in: " + title)
+			msg := "Logged in: " + title
+			warn := warningsText(added.Warnings)
+			a.labelDraft.Set("")
 			if epoch != a.selectionEpoch {
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
+				a.addNotice.Set(msg)
+				a.addWarning.Set(warn)
+				announceOutcome(c, msg, warn)
 				return
 			}
 			a.applyAccounts(accounts, active, added.Account.ID, true)
+			a.setAddOutcome(msg, warn)
+			announceOutcome(c, msg, warn)
 		})
 	}()
 }
@@ -1073,7 +911,26 @@ func (a *app) cancelLogin() {
 	a.loginBusy.Set(false)
 	a.loginURL.Set("")
 	a.addError.Set("")
+	a.addWarning.Set("")
 	a.addNotice.Set("Login cancelled.")
+}
+
+func (a *app) copyLoginURL() {
+	url := a.loginURL.Peek()
+	if url == "" {
+		return
+	}
+	c := ui.Current()
+	c.Clipboard().SetText(url)
+	c.Toast("Login link copied.")
+}
+
+func (a *app) openLoginURL() {
+	url := a.loginURL.Peek()
+	if url == "" {
+		return
+	}
+	ui.Current().OpenURL(url)
 }
 
 func (a *app) refreshAccount() {
@@ -1113,6 +970,7 @@ func (a *app) refreshAccount() {
 			}
 			a.applyAccounts(accounts, active, id, false)
 			a.accountNotice.Set("Account refreshed.")
+			c.Announce("Account refreshed.")
 		})
 	}()
 }
@@ -1149,28 +1007,44 @@ func (a *app) setDefault() {
 			if epoch != a.selectionEpoch {
 				a.refreshSelectedPointer(accounts, active)
 				if a.selectedID.Peek() == id {
-					a.accountNotice.Set("Set as default account.")
+					a.accountNotice.Set("Active account updated.")
+					c.Announce("Active account updated.")
 				}
 				return
 			}
 			a.applyAccounts(accounts, active, id, false)
-			a.accountNotice.Set("Set as default account.")
+			a.accountNotice.Set("Active account updated.")
+			c.Announce("Active account updated.")
 		})
 	}()
 }
 
-func (a *app) removeSelected() {
+func (a *app) requestRemove() {
 	acct := a.selected.Peek()
 	if acct == nil || a.removeBusy.Peek() {
 		return
 	}
-	if !a.removeArmed.Peek() {
-		a.removeArmed.Set(true)
-		a.accountError.Set("")
-		a.accountNotice.Set("Click Confirm Remove to remove this account.")
+	a.accountNotice.Set("")
+	a.accountError.Set("")
+	if acct.Live != nil {
+		a.accountError.Set("Stop the live stream before removing this account.")
 		return
 	}
-	a.removeArmed.Set(false)
+	a.removeOpen.Set(true)
+}
+
+func (a *app) confirmRemove() {
+	acct := a.selected.Peek()
+	if acct == nil || a.removeBusy.Peek() {
+		a.removeOpen.Set(false)
+		return
+	}
+	if acct.Live != nil {
+		a.removeOpen.Set(false)
+		a.accountError.Set("Stop the live stream before removing this account.")
+		return
+	}
+	a.removeOpen.Set(false)
 	id := acct.ID
 	c := ui.Current()
 	epoch := a.selectionEpoch
@@ -1192,20 +1066,31 @@ func (a *app) removeSelected() {
 				}
 				return
 			}
+			delete(a.restoredLive, id)
 			if epoch != a.selectionEpoch {
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
-				a.accountNotice.Set("Account removed.")
+				c.Toast("Account removed.")
 				return
 			}
 			a.applyAccounts(accounts, active, "", true)
-			a.accountNotice.Set("Account removed.")
+			c.Toast("Account removed.")
 		})
 	}()
+}
+
+func (a *app) categoryEdited() {
+	a.categoryID.Set("")
+	a.cancelSearch()
+	a.suggestions.Set([]categorySuggestion{})
+	a.searchNote.Set("")
+	a.searchError.Set("")
 }
 
 func (a *app) chooseCategory(cat streamlabs.Category) {
 	a.category.Set(cat.FullName)
 	a.categoryID.Set(cat.GameMaskID)
+	a.cancelSearch()
+	a.suggestions.Set([]categorySuggestion{})
 	a.searchError.Set("")
 	a.searchNote.Set("Category selected: " + cat.FullName)
 }
@@ -1269,6 +1154,10 @@ func (a *app) saveConfig() {
 	if acct == nil || a.configBusy.Peek() {
 		return
 	}
+	if !a.hasToken.Peek() {
+		a.configError.Set("Add a token for this account to save defaults.")
+		return
+	}
 	id := acct.ID
 	title := strings.TrimSpace(a.title.Peek())
 	category := strings.TrimSpace(a.category.Peek())
@@ -1279,7 +1168,6 @@ func (a *app) saveConfig() {
 	}
 	c := ui.Current()
 	epoch := a.selectionEpoch
-	a.configNotice.Set("")
 	a.configError.Set("")
 	a.configBusy.Set(true)
 	go func() {
@@ -1308,14 +1196,31 @@ func (a *app) saveConfig() {
 				return
 			}
 			a.applyAccounts(accounts, active, updated.ID, false)
-			a.configNotice.Set("Stream configuration saved.")
+			a.configError.Set("")
+			c.Toast("Saved for " + handleText(*updated) + ".")
 		})
 	}()
 }
 
+func (a *app) canGoLive() bool {
+	acct := a.selected.Get()
+	if acct == nil || !a.hasToken.Get() || a.previewBusy.Get() || a.liveBusy.Get() || a.stopBusy.Get() || acct.Live != nil {
+		return false
+	}
+	return accountCanGoLive(acct)
+}
+
+func (a *app) canEndLive() bool {
+	acct := a.selected.Get()
+	if acct == nil || acct.Live == nil || a.previewBusy.Get() || a.liveBusy.Get() || a.stopBusy.Get() {
+		return false
+	}
+	return true
+}
+
 func (a *app) goLive() {
 	acct := a.selected.Peek()
-	if acct == nil || a.liveBusy.Peek() || a.stopBusy.Peek() {
+	if acct == nil || !a.canGoLive() {
 		return
 	}
 	id := acct.ID
@@ -1328,9 +1233,95 @@ func (a *app) goLive() {
 	}
 	c := ui.Current()
 	epoch := a.selectionEpoch
+	a.accountNotice.Set("")
 	a.streamNotice.Set("")
 	a.streamError.Set("")
-	a.copyNotice.Set("")
+	a.previewBusy.Set(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
+		defer cancel()
+		plan, err := a.svc.PreviewStart(ctx, id, req)
+		var accounts []store.Account
+		var active string
+		if err == nil {
+			accounts, active, err = a.storeSnapshot()
+		}
+		c.Post(func() {
+			a.previewBusy.Set(false)
+			if err != nil {
+				if epoch == a.selectionEpoch || a.selectedID.Peek() == id {
+					a.streamError.Set(userError(err))
+				}
+				return
+			}
+			if plan == nil {
+				if epoch == a.selectionEpoch {
+					a.streamError.Set("Preview did not return a plan.")
+				}
+				return
+			}
+			if epoch != a.selectionEpoch {
+				a.refreshSelectedPointer(accounts, active)
+				return
+			}
+			a.applyAccounts(accounts, active, id, false)
+			acctNow, ok := findAccountExact(accounts, id)
+			if !ok {
+				acctNow = *acct
+			}
+			if plan.AlreadyLive {
+				a.reconcileStreamFields(accounts, id)
+				a.streamNotice.Set("Stream is already live.")
+				return
+			}
+			audience := "Everyone"
+			if plan.Mature {
+				audience = "18+"
+			}
+			category := plan.CategoryName
+			if category == "" {
+				category = "(not set)"
+			}
+			eligibilityLabel, _ := eligibilityInfo(&acctNow)
+			a.review.Set(&liveReview{
+				AccountID:    id,
+				AccountTitle: accountDescriptor(acctNow),
+				Username:     plan.Username,
+				Title:        plan.Title,
+				Category:     category,
+				Audience:     audience,
+				Eligibility:  eligibilityLabel,
+				Req:          req,
+			})
+			a.reviewError.Set("")
+			a.reviewOpen.Set(true)
+		})
+	}()
+}
+
+func (a *app) cancelReview() {
+	if a.liveBusy.Peek() {
+		return
+	}
+	a.reviewOpen.Set(false)
+	a.review.Set(nil)
+	a.reviewError.Set("")
+}
+
+func (a *app) confirmGoLive() {
+	rv := a.review.Peek()
+	if rv == nil || a.liveBusy.Peek() {
+		return
+	}
+	if a.selectedID.Peek() != rv.AccountID {
+		return
+	}
+	id := rv.AccountID
+	req := rv.Req
+	c := ui.Current()
+	epoch := a.selectionEpoch
+	a.reviewError.Set("")
+	a.streamError.Set("")
 	a.liveBusy.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
@@ -1344,36 +1335,54 @@ func (a *app) goLive() {
 		c.Post(func() {
 			a.liveBusy.Set(false)
 			if err != nil {
-				if epoch == a.selectionEpoch || a.selectedID.Peek() == id {
-					a.streamError.Set(userError(err))
+				msg := userError(err)
+				if a.reviewOpen.Peek() {
+					a.reviewError.Set(msg)
+				} else if a.selectedID.Peek() == id {
+					a.streamError.Set(msg)
 				}
 				return
+			}
+			a.reviewOpen.Set(false)
+			a.review.Set(nil)
+			a.reviewError.Set("")
+			delete(a.restoredLive, id)
+			notice := ""
+			if outcome != nil && outcome.AlreadyLive {
+				notice = "Stream is already live."
 			}
 			if epoch != a.selectionEpoch {
 				a.refreshSelectedPointer(accounts, active)
 				if a.reconcileStreamFields(accounts, id) {
-					if outcome.AlreadyLive {
-						a.streamNotice.Set("Stream is already live.")
-					} else {
-						a.streamNotice.Set("You are live. Copy the URL and key into your streaming software.")
-					}
+					a.streamError.Set("")
+					a.streamNotice.Set(notice)
+					c.Announce("You are live.")
 				}
 				return
 			}
 			a.applyAccounts(accounts, active, id, false)
 			a.reconcileStreamFields(accounts, id)
-			if outcome.AlreadyLive {
-				a.streamNotice.Set("Stream is already live.")
-			} else {
-				a.streamNotice.Set("You are live. Copy the URL and key into your streaming software.")
-			}
+			a.streamError.Set("")
+			a.streamNotice.Set(notice)
+			c.Announce("You are live.")
 		})
 	}()
 }
 
-func (a *app) endLive() {
+func (a *app) requestEndLive() {
 	acct := a.selected.Peek()
-	if acct == nil || acct.Live == nil || a.stopBusy.Peek() || a.liveBusy.Peek() {
+	if acct == nil || acct.Live == nil || a.stopBusy.Peek() || a.liveBusy.Peek() || a.previewBusy.Peek() {
+		return
+	}
+	a.streamNotice.Set("")
+	a.streamError.Set("")
+	a.endOpen.Set(true)
+}
+
+func (a *app) confirmEndLive() {
+	acct := a.selected.Peek()
+	a.endOpen.Set(false)
+	if acct == nil || acct.Live == nil || a.stopBusy.Peek() || a.liveBusy.Peek() || a.previewBusy.Peek() {
 		return
 	}
 	id := acct.ID
@@ -1381,7 +1390,6 @@ func (a *app) endLive() {
 	epoch := a.selectionEpoch
 	a.streamNotice.Set("")
 	a.streamError.Set("")
-	a.copyNotice.Set("")
 	a.stopBusy.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
@@ -1400,24 +1408,25 @@ func (a *app) endLive() {
 				}
 				return
 			}
+			notice := ""
+			if out != nil && out.AlreadyStopped {
+				notice = "Stream was already stopped."
+			}
+			delete(a.restoredLive, id)
 			if epoch != a.selectionEpoch {
 				a.refreshSelectedPointer(accounts, active)
 				if a.reconcileStreamFields(accounts, id) {
-					if out != nil && out.AlreadyStopped {
-						a.streamNotice.Set("Stream was already stopped.")
-					} else {
-						a.streamNotice.Set("Stream ended.")
-					}
+					a.streamError.Set("")
+					a.streamNotice.Set(notice)
+					c.Toast("LIVE ended.")
 				}
 				return
 			}
 			a.applyAccounts(accounts, active, id, false)
 			a.reconcileStreamFields(accounts, id)
-			if out != nil && out.AlreadyStopped {
-				a.streamNotice.Set("Stream was already stopped.")
-			} else {
-				a.streamNotice.Set("Stream ended.")
-			}
+			a.streamError.Set("")
+			a.streamNotice.Set(notice)
+			c.Toast("LIVE ended.")
 		})
 	}()
 }
@@ -1427,8 +1436,9 @@ func (a *app) copyURL() {
 	if url == "" {
 		return
 	}
-	ui.Current().Clipboard().SetText(url)
-	a.copyNotice.Set("Stream URL copied.")
+	c := ui.Current()
+	c.Clipboard().SetText(url)
+	c.Toast("Stream URL copied.")
 }
 
 func (a *app) copyKey() {
@@ -1436,12 +1446,13 @@ func (a *app) copyKey() {
 	if key == "" {
 		return
 	}
+	c := ui.Current()
 	if err := copyConcealed(key); err != nil {
-		ui.Current().Clipboard().SetText(key)
-		a.copyNotice.Set("Stream key copied (concealed clipboard unavailable).")
+		c.Clipboard().SetText(key)
+		c.Toast("Stream key copied (concealed clipboard unavailable).")
 		return
 	}
-	a.copyNotice.Set("Stream key copied (concealed).")
+	c.Toast("Stream key copied (concealed).")
 }
 
 func (a *app) checkForUpdates() {
@@ -1479,4 +1490,17 @@ func (a *app) checkForUpdates() {
 			a.updateNotice.Set(fmt.Sprintf("You are up to date (%s).", current))
 		})
 	}()
+}
+
+func announceOutcome(c *ui.Context, msg, warn string) {
+	c.Announce(msg)
+	if warn != "" {
+		c.Announce(warn)
+	}
+}
+
+func clearString(signals ...*ui.Signal[string]) {
+	for _, sig := range signals {
+		sig.Set("")
+	}
 }

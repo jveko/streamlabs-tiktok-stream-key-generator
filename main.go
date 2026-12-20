@@ -57,10 +57,10 @@ func runGUI(account, configDir string) error {
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:     windowTitle,
-			Width:     1100,
-			Height:    760,
-			MinWidth:  900,
-			MinHeight: 640,
+			Width:     guiWindowWidth,
+			Height:    guiWindowHeight,
+			MinWidth:  guiMinWidth,
+			MinHeight: guiMinHeight,
 			StateKey:  "main",
 			Content:   ui.View(a.view),
 		})
