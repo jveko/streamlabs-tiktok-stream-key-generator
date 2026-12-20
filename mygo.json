@@ -1,8 +1,19 @@
 {
   "name": "StreamLabs TikTok Stream Key Generator",
-  "identifier": "com.example.streamlabstiktokstreamkeygenerator",
+  "slug": "sltk-desktop",
+  "identifier": "io.github.jveko.sltk",
   "version": "0.1.0",
+  "copyright": "Copyright (C) 2026 jveko and contributors. Derived from StreamLabsTikTokStreamKeyGenerator by Loukious.",
+  "publisher": "jveko",
+  "license": "GPL-3.0-only",
   "out": "build",
+  "resources": ["LICENSE", "NOTICE"],
+  "linux": {
+    "maintainer": "jveko <78899070+jveko@users.noreply.github.com>",
+    "comment": "Generate TikTok LIVE stream keys through Streamlabs",
+    "categories": ["AudioVideo", "Utility"],
+    "webview": false
+  },
   "ios": { "minimumSystemVersion": "17.0" },
   "android": { "minSdk": 26 }
 }

@@ -80,11 +80,11 @@ Download the asset for your platform from [Releases](https://github.com/jveko/st
 
 | Platform | Asset | Install |
 |---|---|---|
-| macOS | `.dmg` | Open the disk image and drag the app to Applications. |
-| Windows | `*-setup-*-amd64.exe` | Run the installer. |
-| Debian / Ubuntu | `*_amd64.deb` | `sudo apt install ./<file>.deb` |
-| Fedora / RHEL | `*.x86_64.rpm` | `sudo dnf install ./<file>.rpm` |
-| Any Linux | `*-linux-amd64.tar.gz` | Extract, then `sh install.sh` (installs under `~/.local`). |
+| macOS | `sltk-desktop-<version>.dmg` | Open the disk image and drag the app to Applications. |
+| Windows | `sltk-desktop-setup-<version>-amd64.exe` | Run the installer. |
+| Debian / Ubuntu | `sltk-desktop_<version>_amd64.deb` | `sudo apt install ./<file>.deb` |
+| Fedora / RHEL | `sltk-desktop-<version>-1.x86_64.rpm` | `sudo dnf install ./<file>.rpm` |
+| Any Linux | `sltk-desktop-<version>-linux-amd64.tar.gz` | Extract, then `sh install.sh` (installs under `~/.local`). |
 
 Linux packages need GTK 4.14 and a Vulkan driver; MyGo falls back to CPU rendering on systems without a GPU. Release builds from this repository are currently unsigned: on macOS use **System Settings → Privacy & Security → Open Anyway** on first launch, and on Windows choose **More info → Run anyway** only for files downloaded from this repository's Releases page. Verify downloads against `SHA256SUMS` on the release page.
 
@@ -96,7 +96,7 @@ With Go 1.27.5 or newer:
 go install github.com/jveko/streamlabs-tiktok-stream-key-generator/cmd/sltk@latest
 ```
 
-Pin a release for reproducible installs once tagged (`@v0.1.0`). `go install` writes to `$(go env GOBIN)` or `$(go env GOPATH)/bin`; add that directory to `PATH` if needed (`%USERPROFILE%\go\bin` on Windows). Prebuilt `sltk-<version>-<os>-<arch>` archives are also attached to releases; verify them against `SHA256SUMS`.
+Pin a release for reproducible installs once tagged (`@v0.1.0`). `go install` writes to `$(go env GOBIN)` or `$(go env GOPATH)/bin`; add that directory to `PATH` if needed (`%USERPROFILE%\go\bin` on Windows). Prebuilt CLI archives are also attached to releases as `sltk-<version>-<os>-<arch>.tar.gz` (macOS/Linux) or `.zip` (Windows), containing `sltk` plus `LICENSE`, `NOTICE`, and `MyGo-LICENSE.txt`; verify them against `SHA256SUMS`.
 
 On Windows, use the console `sltk.exe` from the CLI archive or the `./cmd/sltk` build, not the GUI executable — the GUI executable is linked for the Windows GUI subsystem and produces no stdout/stderr.
 
