@@ -119,13 +119,25 @@ func TestConfigDirPrecedence(t *testing.T) {
 	}
 
 	t.Setenv("SLOBS_TIKTOK_CONFIG_DIR", "")
-	xdg := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", xdg)
+	var want string
+	switch runtime.GOOS {
+	case "windows":
+		appData := t.TempDir()
+		t.Setenv("AppData", appData)
+		want = filepath.Join(appData, DirName)
+	case "darwin":
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		want = filepath.Join(home, "Library", "Application Support", DirName)
+	default:
+		xdg := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		want = filepath.Join(xdg, DirName)
+	}
 	got, err := ConfigDir("")
 	if err != nil {
 		t.Fatalf("ConfigDir(default): %v", err)
 	}
-	want := filepath.Join(xdg, DirName)
 	if got != want {
 		t.Fatalf("ConfigDir(default) = %q, want %q", got, want)
 	}

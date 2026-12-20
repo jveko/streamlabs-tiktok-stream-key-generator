@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -408,7 +409,9 @@ func TestStreamStartKeyFileAndRedact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	if runtime.GOOS == "windows" {
+		t.Logf("skipping POSIX key file permission check on Windows (mode=%o)", info.Mode().Perm())
+	} else if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("key file perm=%o want 600", perm)
 	}
 

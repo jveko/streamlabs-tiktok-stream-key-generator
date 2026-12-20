@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -841,6 +842,9 @@ func TestAuthLogoutSingleForce(t *testing.T) {
 }
 
 func TestAuthHelperCancelledByInterrupt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Process.Signal(os.Interrupt) is not supported on Windows")
+	}
 	e := newTestEnv(t)
 	e.now = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	port, err := auth.FreePort()

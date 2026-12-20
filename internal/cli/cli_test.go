@@ -478,6 +478,9 @@ func TestStreamCommandTimeoutActuallyCancels(t *testing.T) {
 }
 
 func TestInterruptCancelsRunningCommandExit130(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Process.Signal(os.Interrupt) is not supported on Windows")
+	}
 	e := newTestEnv(t)
 	t.Setenv("SLOBS_TIKTOK_CONFIG_DIR", e.dir)
 

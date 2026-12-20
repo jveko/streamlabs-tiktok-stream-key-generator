@@ -2370,17 +2370,16 @@ func TestHelpDialogAndUpdateCheck(t *testing.T) {
 }
 
 func TestInitialStoreLoadErrorStaysVisible(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses directory permission errors")
-	}
 	h := newHarness(t)
+	// Replace the accounts directory with a regular file so os.ReadDir fails
+	// portably instead of relying on POSIX directory permission bits.
 	accountsDir := filepath.Join(h.st.Dir(), "accounts")
-	if err := os.Chmod(accountsDir, 0); err != nil {
-		t.Skipf("cannot make accounts dir unreadable: %v", err)
+	if err := os.RemoveAll(accountsDir); err != nil {
+		t.Fatalf("remove accounts dir: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = os.Chmod(accountsDir, 0o700)
-	})
+	if err := os.WriteFile(accountsDir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("replace accounts dir with file: %v", err)
+	}
 
 	h.start("")
 	if !h.tt.HasText("cannot list accounts") {
