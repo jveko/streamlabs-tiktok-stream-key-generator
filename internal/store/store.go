@@ -341,6 +341,19 @@ func marshalJSON(v any) ([]byte, error) {
 // corrupt account files are skipped so one bad file cannot hide the rest. The
 // file name (without .json) is authoritative for the account ID.
 func (s *Store) ListAccounts() ([]Account, error) {
+	var accounts []Account
+	err := s.withLock(func() error {
+		var err error
+		accounts, err = s.listAccountsLocked()
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return accounts, nil
+}
+
+func (s *Store) listAccountsLocked() ([]Account, error) {
 	entries, err := os.ReadDir(s.accountsDir())
 	if err != nil {
 		return nil, storeErr("cannot list accounts", err)
@@ -372,6 +385,19 @@ func (s *Store) GetAccount(id string) (*Account, error) {
 	if err := checkAccountID(id); err != nil {
 		return nil, err
 	}
+	var account *Account
+	err := s.withLock(func() error {
+		var err error
+		account, err = s.getAccountLocked(id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return account, nil
+}
+
+func (s *Store) getAccountLocked(id string) (*Account, error) {
 	data, err := readFile(s.accountPath(id))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -430,7 +456,7 @@ func (s *Store) UpdateAccount(id string, mutate func(*Account) error) (*Account,
 	}
 	var updated *Account
 	err := s.withLock(func() error {
-		a, err := s.GetAccount(id)
+		a, err := s.getAccountLocked(id)
 		if err != nil {
 			return err
 		}
@@ -464,7 +490,7 @@ func (s *Store) DeleteAccount(id string) error {
 		if err := os.Remove(s.accountPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return storeErr("cannot delete account", err)
 		}
-		st, err := s.readState()
+		st, err := s.readStateLocked()
 		if err != nil {
 			return err
 		}
@@ -475,7 +501,7 @@ func (s *Store) DeleteAccount(id string) error {
 	})
 }
 
-func (s *Store) readState() (State, error) {
+func (s *Store) readStateLocked() (State, error) {
 	data, err := readFile(s.statePath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -504,11 +530,19 @@ func (s *Store) writeStateLocked(st State) error {
 
 // ActiveAccount returns the stored active account ID, or "" if none.
 func (s *Store) ActiveAccount() (string, error) {
-	st, err := s.readState()
+	var active string
+	err := s.withLock(func() error {
+		st, err := s.readStateLocked()
+		if err != nil {
+			return err
+		}
+		active = st.ActiveAccount
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
-	return st.ActiveAccount, nil
+	return active, nil
 }
 
 // SetActiveAccount sets or clears the active account.
@@ -540,6 +574,19 @@ func (s *Store) Token(id string) (string, error) {
 	if err := checkAccountID(id); err != nil {
 		return "", err
 	}
+	var token string
+	err := s.withLock(func() error {
+		var err error
+		token, err = s.tokenLocked(id)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+func (s *Store) tokenLocked(id string) (string, error) {
 	path := s.tokenPath(id)
 	data, err := readFile(path)
 	if err != nil {
@@ -572,6 +619,19 @@ func (s *Store) SetToken(id, token string) (string, error) {
 	if token == "" {
 		return "", apperr.New(apperr.CodeUsage, "token is required")
 	}
+	var backend string
+	err := s.withLock(func() error {
+		var err error
+		backend, err = s.setTokenLocked(id, token)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return backend, nil
+}
+
+func (s *Store) setTokenLocked(id, token string) (string, error) {
 	if s.keyring != nil {
 		if err := s.keyring.Set(keyringKey(id), []byte(token)); err == nil {
 			_ = os.Remove(s.tokenPath(id))
@@ -594,7 +654,7 @@ func (s *Store) DeleteToken(id string) error {
 	if err := checkAccountID(id); err != nil {
 		return err
 	}
-	return s.deleteToken(id)
+	return s.withLock(func() error { return s.deleteToken(id) })
 }
 
 func (s *Store) deleteToken(id string) error {
@@ -723,6 +783,19 @@ func (s *Store) GetPendingLogin(loginID string) (*PendingLogin, error) {
 	if !loginIDRe.MatchString(loginID) {
 		return nil, apperr.New(apperr.CodeNotFound, "pending login not found")
 	}
+	var pending *PendingLogin
+	err := s.withLock(func() error {
+		var err error
+		pending, err = s.getPendingLoginLocked(loginID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+func (s *Store) getPendingLoginLocked(loginID string) (*PendingLogin, error) {
 	data, err := readFile(s.pendingPath(loginID))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
