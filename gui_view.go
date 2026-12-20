@@ -196,15 +196,29 @@ func (a *app) view() {
 		a.watchSelectionToken(k.ID)
 	})
 	ui.Watch(func() bool { return a.addDialogOpen.Get() }, func(open, prev bool) {
-		if !open && prev {
-			a.resetAddState()
+		if open || !prev {
+			return
 		}
+		if a.addBusy.Peek() || a.importBusy.Peek() {
+			a.addDialogOpen.Set(true)
+			return
+		}
+		a.resetAddState()
 	})
 	ui.Watch(func() bool { return a.reviewOpen.Get() }, func(open, prev bool) {
-		if !open && prev {
-			a.review.Set(nil)
-			a.reviewError.Set("")
+		if open || !prev {
+			return
 		}
+		if a.reviewAllowClose {
+			a.reviewAllowClose = false
+			return
+		}
+		if a.reviewStartBusy() {
+			a.reviewOpen.Set(true)
+			return
+		}
+		a.review.Set(nil)
+		a.reviewError.Set("")
 	})
 	ui.Column().Style(rootStyle).Children(func() {
 		a.headerView()
@@ -260,7 +274,6 @@ func (a *app) updateBar() {
 			ui.Show(func() bool { return a.updateNotice.Get() != "" }, func() {
 				fg, bg, role := noticeToneColors(toneInfo)
 				ui.Row().
-					Role(role).
 					Style(
 						s.Width(s.Fill),
 						s.Direction(s.Horizontal),
@@ -270,8 +283,10 @@ func (a *app) updateBar() {
 						s.Radius(8),
 						s.Background(bg),
 					).Children(func() {
-					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(999), s.Background(fg), s.NoShrink(true))
-					ui.Text(a.updateNotice).Style(s.Of(s.FontSize(12), s.TextColor(fg), s.Grow(1)))
+					ui.Box().AccessHidden(true).Style(s.Width(8), s.Height(8), s.Radius(999), s.Background(fg), s.NoShrink(true))
+					ui.Text(a.updateNotice).
+						Role(role).
+						Style(s.Of(s.FontSize(12), s.TextColor(fg), s.Grow(1)))
 					ui.Show(func() bool { return a.updateURL.Get() != "" }, func() {
 						ui.Button("Open Update Page").
 							Tooltip("Open the release page in your browser.").
@@ -406,10 +421,12 @@ func (a *app) pendingLoginView() {
 		})
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			ui.Text("If your browser did not open, copy or open this URL:").Style(metaStyle)
-			ui.Text("Login URL").Style(metaStyle)
-			ui.Show(func() bool { return a.loginURL.Get() != "" }, func() {
-				ui.Text(a.loginURL).Key("login-url").Style(monoStyle)
-			})
+			ui.Field("Login URL", func() {
+				ui.TextInput(a.loginURL).
+					ReadOnly(true).
+					Key("login-url").
+					Style(s.Of(fieldStyle, monoStyle))
+			}).Style(fieldFillStyle)
 			ui.Row().Style(wrapRowStyle).Children(func() {
 				ui.Button("Copy Login Link").
 					Disabled(func() bool { return a.loginURL.Get() == "" }).
@@ -457,19 +474,19 @@ func (a *app) sidebarView() {
 }
 
 func (a *app) accountRow(acct store.Account, r ui.ListRow) {
+	r.Element().Description(func() string { return a.accountRowDescription(acct) })
 	ui.Row().
-		AccessHidden(true).
 		Key("account-"+acct.ID).
 		Style(s.Width(s.Fill), s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(10)).
 		Children(func() {
-			ui.Box().Style(
+			ui.Box().AccessHidden(true).Style(
 				s.Width(3),
 				s.Height(30),
 				s.Radius(2),
 				s.NoShrink(true),
 				s.When(r.Selected, s.Background(s.Palette.Accent)),
 			)
-			ui.Box().Style(monogramStyle).Children(func() {
+			ui.Box().AccessHidden(true).Style(monogramStyle).Children(func() {
 				ui.Text(monogram(acct)).Style(monogramTextStyle)
 			})
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -494,7 +511,7 @@ func (a *app) accountRow(acct store.Account, r ui.ListRow) {
 					})
 				})
 				ui.Show(
-					func() bool { return a.refreshBusy.Get() && a.selectedID.Get() == acct.ID },
+					func() bool { return a.opBusyView(opRefresh, acct.ID) },
 					func() { statusChip("Checking…", colorInfoFg, colorInfoBg) },
 					func() { eligibilityChipFor(acct) },
 				)
@@ -502,11 +519,30 @@ func (a *app) accountRow(acct store.Account, r ui.ListRow) {
 					return a.selectedID.Get() == acct.ID && a.accountError.Get() != ""
 				}, func() {
 					ui.Box().
-						Style(s.Width(8), s.Height(8), s.Radius(999), s.Background(colorDangerFg), s.NoShrink(true)).
-						Tooltip("Account action failed.")
+						AccessHidden(true).
+						Style(s.Width(8), s.Height(8), s.Radius(999), s.Background(colorDangerFg), s.NoShrink(true))
 				})
 			})
 		})
+}
+
+func (a *app) accountRowDescription(acct store.Account) string {
+	parts := []string{handleText(acct)}
+	label, _ := eligibilityInfo(&acct)
+	parts = append(parts, label)
+	if a.activeID.Get() == acct.ID {
+		parts = append(parts, "Active")
+	}
+	if acct.Live != nil {
+		parts = append(parts, "LIVE")
+	}
+	if a.opBusyView(opRefresh, acct.ID) {
+		parts = append(parts, "Checking")
+	}
+	if a.selectedID.Get() == acct.ID && a.accountError.Get() != "" {
+		parts = append(parts, "Account error")
+	}
+	return strings.Join(parts, " · ")
 }
 
 func (a *app) mainPane() {
@@ -571,10 +607,11 @@ func (a *app) accountBand() {
 			ui.Button("Refresh").
 				Disabled(func() bool {
 					acct := a.selected.Get()
-					return acct == nil || a.refreshBusy.Get()
+					return acct == nil || a.opBusyView(opRefresh, acct.ID)
 				}).
 				Tooltip(func() string {
-					if a.refreshBusy.Get() {
+					acct := a.selected.Get()
+					if acct != nil && a.opBusyView(opRefresh, acct.ID) {
 						return "Refreshing account info…"
 					}
 					return "Refresh this account's info and eligibility."
@@ -583,12 +620,12 @@ func (a *app) accountBand() {
 			ui.Button("Make Active").
 				Disabled(func() bool {
 					acct := a.selected.Get()
-					return acct == nil || a.activeID.Get() == acct.ID || a.defaultBusy.Get()
+					return acct == nil || a.activeID.Get() == acct.ID || a.opBusyView(opDefault, acct.ID)
 				}).
 				Tooltip(func() string {
 					acct := a.selected.Get()
 					switch {
-					case a.defaultBusy.Get():
+					case acct != nil && a.opBusyView(opDefault, acct.ID):
 						return "Updating the active account…"
 					case acct != nil && a.activeID.Get() == acct.ID:
 						return "This account is already active."
@@ -599,11 +636,26 @@ func (a *app) accountBand() {
 			ui.Button("Remove").
 				Disabled(func() bool {
 					acct := a.selected.Get()
-					return acct == nil || a.removeBusy.Get()
+					return acct == nil
+				}).
+				AccessDisabled(func() bool {
+					acct := a.selected.Get()
+					if acct == nil {
+						return true
+					}
+					return a.opBusyView(opRemove, acct.ID) || a.streamBusyView(acct.ID)
+				}).
+				Busy(func() bool {
+					acct := a.selected.Get()
+					return acct != nil && (a.opBusyView(opRemove, acct.ID) || a.streamBusyView(acct.ID))
 				}).
 				Tooltip(func() string {
-					if a.removeBusy.Get() {
+					acct := a.selected.Get()
+					switch {
+					case acct != nil && a.opBusyView(opRemove, acct.ID):
 						return "Removing account…"
+					case acct != nil && a.streamBusyView(acct.ID):
+						return "Wait for the current stream action to finish."
 					}
 					return "Remove this account from this computer."
 				}).
@@ -631,7 +683,7 @@ func (a *app) eligibilityChip() ui.Element {
 		s.NoShrink(true),
 		s.Background(func() s.Color { _, _, bg := colors(); return bg }),
 	).Children(func() {
-		ui.Box().Style(
+		ui.Box().AccessHidden(true).Style(
 			s.Width(6),
 			s.Height(6),
 			s.Radius(999),
@@ -651,7 +703,6 @@ func (a *app) banner(sig *ui.Signal[string], tone noticeTone) {
 	fg, bg, role := noticeToneColors(tone)
 	ui.Show(func() bool { return sig.Get() != "" }, func() {
 		ui.Row().
-			Role(role).
 			Style(
 				s.Width(s.Fill),
 				s.Direction(s.Horizontal),
@@ -661,8 +712,8 @@ func (a *app) banner(sig *ui.Signal[string], tone noticeTone) {
 				s.Radius(8),
 				s.Background(bg),
 			).Children(func() {
-			ui.Box().Style(s.Width(8), s.Height(8), s.Radius(999), s.Background(fg), s.NoShrink(true))
-			ui.Text(sig).Style(s.Of(s.FontSize(12), s.TextColor(fg), s.Grow(1)))
+			ui.Box().AccessHidden(true).Style(s.Width(8), s.Height(8), s.Radius(999), s.Background(fg), s.NoShrink(true))
+			ui.Text(sig).Role(role).Style(s.Of(s.FontSize(12), s.TextColor(fg), s.Grow(1)))
 		})
 	})
 }
@@ -678,7 +729,7 @@ func statusChip(label string, fg, bg s.Color) ui.Element {
 		s.Background(bg),
 		s.NoShrink(true),
 	).Children(func() {
-		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(999), s.Background(fg), s.NoShrink(true))
+		ui.Box().AccessHidden(true).Style(s.Width(6), s.Height(6), s.Radius(999), s.Background(fg), s.NoShrink(true))
 		ui.Text(label).Style(
 			s.FontSize(11),
 			s.FontWeight(s.Medium),
@@ -705,7 +756,7 @@ func liveChip() ui.Element {
 		s.Background(colorLiveBg),
 		s.NoShrink(true),
 	).Children(func() {
-		ui.Box().Style(s.Width(6), s.Height(6), s.Radius(999), s.Background(colorLiveFg), s.NoShrink(true))
+		ui.Box().AccessHidden(true).Style(s.Width(6), s.Height(6), s.Radius(999), s.Background(colorLiveFg), s.NoShrink(true))
 		ui.Text("LIVE").Style(
 			s.FontSize(11),
 			s.FontWeight(s.Medium),
@@ -788,7 +839,7 @@ func (a *app) streamDetailsCard() {
 					s.Radius(999),
 					s.Background(bg),
 				).Children(func() {
-				ui.Box().Style(s.Width(6), s.Height(6), s.Radius(999), s.Background(fg), s.NoShrink(true))
+				ui.Box().AccessHidden(true).Style(s.Width(6), s.Height(6), s.Radius(999), s.Background(fg), s.NoShrink(true))
 				ui.Text(func() string { return "Selected category: " + a.category.Get() }).
 					Style(selectedCategoryStyle)
 			})
@@ -816,11 +867,20 @@ func (a *app) streamDetailsCard() {
 			ui.Button("Save Defaults").
 				Disabled(func() bool {
 					acct := a.selected.Get()
-					return acct == nil || a.configBusy.Get() || !a.hasToken.Get()
+					return acct == nil || !a.hasToken.Get()
+				}).
+				AccessDisabled(func() bool {
+					acct := a.selected.Get()
+					return acct != nil && a.opBusyView(opSave, acct.ID)
+				}).
+				Busy(func() bool {
+					acct := a.selected.Get()
+					return acct != nil && a.opBusyView(opSave, acct.ID)
 				}).
 				Tooltip(func() string {
+					acct := a.selected.Get()
 					switch {
-					case a.configBusy.Get():
+					case acct != nil && a.opBusyView(opSave, acct.ID):
 						return "Saving stream defaults…"
 					case !a.hasToken.Get():
 						return "Add a token for this account to save defaults."
@@ -841,7 +901,8 @@ func (a *app) streamControlCard() {
 			Level(3)
 		ui.Row().Style(rowStyle).Children(func() {
 			ui.Show(func() bool {
-				return a.previewBusy.Get() || a.liveBusy.Get() || a.stopBusy.Get()
+				acct := a.selected.Get()
+				return acct != nil && a.streamBusyView(acct.ID)
 			}, func() {
 				ui.Spinner().Label("Stream operation in progress")
 			})
@@ -856,9 +917,13 @@ func (a *app) streamControlCard() {
 					return acct == nil || !a.hasToken.Get() || acct.Live != nil || !accountCanGoLive(acct)
 				}).
 				AccessDisabled(func() bool {
-					return a.previewBusy.Get() || a.liveBusy.Get() || a.stopBusy.Get()
+					acct := a.selected.Get()
+					return acct != nil && a.streamBusyView(acct.ID)
 				}).
-				Busy(func() bool { return a.previewBusy.Get() || a.liveBusy.Get() }).
+				Busy(func() bool {
+					acct := a.selected.Get()
+					return acct != nil && (a.opBusyView(opPreview, acct.ID) || a.opBusyView(opStart, acct.ID))
+				}).
 				Tooltip(func() string { return a.goLiveTooltip() }).
 				OnClick(a.goLive)
 			ui.Button("End Live").
@@ -867,14 +932,19 @@ func (a *app) streamControlCard() {
 					return acct == nil || acct.Live == nil
 				}).
 				AccessDisabled(func() bool {
-					return a.previewBusy.Get() || a.liveBusy.Get() || a.stopBusy.Get()
+					acct := a.selected.Get()
+					return acct != nil && a.streamBusyView(acct.ID)
 				}).
-				Busy(a.stopBusy).
+				Busy(func() bool {
+					acct := a.selected.Get()
+					return acct != nil && a.opBusyView(opStop, acct.ID)
+				}).
 				Tooltip(func() string { return a.endLiveTooltip() }).
 				Style(s.When(func() bool { return a.canEndLive() }, s.TextColor(s.Palette.Danger))).
 				OnClick(a.requestEndLive)
 		})
 		a.banner(a.streamError, toneError)
+		a.banner(a.streamWarning, toneWarning)
 		a.banner(a.streamNotice, toneInfo)
 		ui.Show(func() bool {
 			acct := a.selected.Get()
@@ -886,18 +956,24 @@ func (a *app) streamControlCard() {
 }
 
 func (a *app) controlStatus() string {
-	switch {
-	case a.stopBusy.Get():
-		return "Ending stream…"
-	case a.previewBusy.Get() || a.liveBusy.Get():
-		return "Starting stream…"
+	id := a.selectedID.Get()
+	if id != "" {
+		switch {
+		case a.opBusyView(opStop, id):
+			return statusEnding
+		case a.opBusyView(opPreview, id) || a.opBusyView(opStart, id):
+			return statusStarting
+		}
 	}
 	acct := a.selected.Get()
 	if acct == nil {
 		return "Select or add an account."
 	}
+	if a.streamError.Get() != "" {
+		return statusFailed
+	}
 	if acct.Live != nil {
-		return "You're live. Paste the stream URL and key into your streaming software."
+		return statusLive
 	}
 	switch {
 	case !a.hasToken.Get():
@@ -907,21 +983,23 @@ func (a *app) controlStatus() string {
 	case acct.Eligibility.CanBeLive == nil:
 		return "Eligibility not checked. Refresh to confirm."
 	default:
-		return "Ready to go live."
+		return statusReady
 	}
 }
 
 func (a *app) goLiveTooltip() string {
 	acct := a.selected.Get()
-	switch {
-	case acct == nil:
+	if acct == nil {
 		return "Select an account first."
+	}
+	id := acct.ID
+	switch {
+	case a.opBusyView(opPreview, id) || a.opBusyView(opStart, id):
+		return "Starting stream…"
+	case a.opBusyView(opStop, id):
+		return "Ending the current stream…"
 	case acct.Live != nil:
 		return "This account is already live."
-	case a.previewBusy.Get() || a.liveBusy.Get():
-		return "Starting stream…"
-	case a.stopBusy.Get():
-		return "Ending the current stream…"
 	case !a.hasToken.Get():
 		return "Add a token for this account to go live."
 	case acct.Eligibility.CanBeLive != nil && !*acct.Eligibility.CanBeLive:
@@ -932,12 +1010,14 @@ func (a *app) goLiveTooltip() string {
 
 func (a *app) endLiveTooltip() string {
 	acct := a.selected.Get()
-	switch {
-	case acct == nil || acct.Live == nil:
+	if acct == nil || acct.Live == nil {
 		return "No active LIVE stream."
-	case a.stopBusy.Get():
+	}
+	id := acct.ID
+	switch {
+	case a.opBusyView(opStop, id):
 		return "Ending stream…"
-	case a.liveBusy.Get() || a.previewBusy.Get():
+	case a.opBusyView(opPreview, id) || a.opBusyView(opStart, id):
 		return "A stream action is still running."
 	}
 	return "End the current LIVE stream."
@@ -1122,7 +1202,14 @@ func (a *app) addAccountDialog() {
 			Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Width(s.Fill)).
 			Children(func() {
 				ui.Button("Close").
-					Tooltip("Close this dialog.").
+					AccessDisabled(func() bool { return a.addBusy.Get() || a.importBusy.Get() }).
+					Busy(func() bool { return a.addBusy.Get() || a.importBusy.Get() }).
+					Tooltip(func() string {
+						if a.addBusy.Get() || a.importBusy.Get() {
+							return "Wait for the current account action to finish."
+						}
+						return "Close this dialog."
+					}).
 					OnClick(func() { a.addDialogOpen.Set(false) })
 			})
 	})
@@ -1157,47 +1244,49 @@ func reviewRow(label, value string) ui.Element {
 
 func (a *app) reviewDialog() {
 	ui.Dialog(a.reviewOpen, func(panel ui.Element) {
-		panel.Label("Review your LIVE").Style(s.Width(480), s.Padding(24), s.Gap(12)).Busy(a.liveBusy)
-		rv := a.review.Peek()
-		ui.Text("Review your LIVE").
-			Style(dialogTitleStyle).
-			Role(ui.RoleHeading).
-			Level(2)
-		if rv != nil {
-			accountLine := rv.AccountTitle
-			if acct := a.selected.Peek(); acct != nil && !strings.Contains(accountLine, "@") && acct.Identity.Username != "" {
-				accountLine += " (@" + acct.Identity.Username + ")"
+		panel.Label("Review your LIVE").
+			Style(s.Width(480), s.Padding(24), s.Gap(12)).
+			Busy(func() bool { return a.reviewStartBusyView() })
+		ui.Dynamic(func() {
+			rv := a.review.Get()
+			if rv == nil {
+				return
 			}
+			id := rv.AccountID
+			ui.Text("Review your LIVE").
+				Style(dialogTitleStyle).
+				Role(ui.RoleHeading).
+				Level(2)
 			ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				reviewRow("Account", accountLine)
+				reviewRow("Account", rv.AccountTitle)
 				reviewRow("Title", rv.Title)
 				reviewRow("Category", rv.Category)
 				reviewRow("Audience", rv.Audience)
 				reviewRow("Eligibility", rv.Eligibility)
 			})
-		}
-		ui.Text("Starts now. This creates a new TikTok LIVE room and generates a stream key; any previous key stops working.").
-			Style(metaStyle)
-		a.banner(a.reviewError, toneError)
-		ui.Show(a.liveBusy, func() {
-			ui.Row().Style(rowStyle).Children(func() {
-				ui.Spinner().Label("Starting stream")
-				ui.Text("Starting stream…").Style(bodyTextStyle)
+			ui.Text("Starts now. This creates a new TikTok LIVE room and generates a stream key; any previous key stops working.").
+				Style(metaStyle)
+			a.banner(a.reviewError, toneError)
+			ui.Show(func() bool { return a.opBusyView(opStart, id) }, func() {
+				ui.Row().Style(rowStyle).Children(func() {
+					ui.Spinner().Label("Starting stream")
+					ui.Text(statusStarting).Role(ui.RoleStatus).Style(bodyTextStyle)
+				})
 			})
+			ui.Row().
+				Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8), s.Wrap(true), s.Width(s.Fill)).
+				Children(func() {
+					ui.Button("Cancel").
+						AccessDisabled(func() bool { return a.opBusyView(opStart, id) }).
+						Tooltip("Close without going live.").
+						OnClick(a.cancelReview)
+					ui.PrimaryButton("Go Live Now").
+						AccessDisabled(func() bool { return a.opBusyView(opStart, id) }).
+						Busy(func() bool { return a.opBusyView(opStart, id) }).
+						Tooltip("Create the LIVE room and generate the stream key.").
+						OnClick(a.confirmGoLive)
+				})
 		})
-		ui.Row().
-			Style(s.Direction(s.Horizontal), s.Justify(s.End), s.Gap(8), s.Wrap(true), s.Width(s.Fill)).
-			Children(func() {
-				ui.Button("Cancel").
-					AccessDisabled(a.liveBusy).
-					Tooltip("Close without going live.").
-					OnClick(a.cancelReview)
-				ui.PrimaryButton("Go Live Now").
-					AccessDisabled(a.liveBusy).
-					Busy(a.liveBusy).
-					Tooltip("Create the LIVE room and generate the stream key.").
-					OnClick(a.confirmGoLive)
-			})
 	})
 }
 

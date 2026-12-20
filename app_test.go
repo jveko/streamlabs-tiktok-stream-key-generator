@@ -28,8 +28,9 @@ import (
 type fakeBackend struct {
 	mu sync.Mutex
 
-	infos   map[string]*streamlabs.Info
-	infoErr error
+	infos    map[string]*streamlabs.Info
+	infoErr  error
+	infoGate <-chan struct{}
 
 	categories    []streamlabs.Category
 	categoriesErr error
@@ -113,7 +114,21 @@ func (f *fakeAPI) Info(ctx context.Context) (*streamlabs.Info, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return f.b.info(f.token)
+	info, err := f.b.info(f.token)
+	if err != nil {
+		return nil, err
+	}
+	f.b.mu.Lock()
+	gate := f.b.infoGate
+	f.b.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return info, nil
 }
 
 func (f *fakeAPI) Search(ctx context.Context, query string) ([]streamlabs.Category, error) {
@@ -143,8 +158,17 @@ func (f *fakeAPI) Start(ctx context.Context, title, categoryID, audienceType str
 	f.b.startTitles = append(f.b.startTitles, title)
 	f.b.startCatIDs = append(f.b.startCatIDs, categoryID)
 	f.b.startAuds = append(f.b.startAuds, audienceType)
-	err := f.b.startErr
 	gate := f.b.startGate
+	f.b.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f.b.mu.Lock()
+	err := f.b.startErr
 	var res *streamlabs.StartResult
 	if err == nil {
 		if f.b.startResult != nil {
@@ -162,13 +186,6 @@ func (f *fakeAPI) Start(ctx context.Context, title, categoryID, audienceType str
 	f.b.mu.Unlock()
 	if err != nil {
 		return nil, err
-	}
-	if gate != nil {
-		select {
-		case <-gate:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 	}
 	return res, nil
 }
@@ -191,6 +208,12 @@ func (f *fakeAPI) End(ctx context.Context, streamID string) error {
 		}
 	}
 	return nil
+}
+
+func (b *fakeBackend) setInfoGate(gate <-chan struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.infoGate = gate
 }
 
 func (b *fakeBackend) setCategories(cats ...streamlabs.Category) {
@@ -275,6 +298,7 @@ type harness struct {
 	mu            sync.Mutex
 	scanTokens    []string
 	scanErr       error
+	scanGate      <-chan struct{}
 	scanCalls     int
 	loginResult   *auth.ExchangeResult
 	loginErr      error
@@ -333,13 +357,28 @@ func (h *harness) advanceNow(d time.Duration) {
 
 func (h *harness) fakeScan(patterns []string) ([]string, localtoken.Stats, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.scanCalls++
-	if h.scanErr != nil {
-		return nil, localtoken.Stats{}, h.scanErr
-	}
+	err := h.scanErr
 	tokens := append([]string(nil), h.scanTokens...)
+	gate := h.scanGate
+	h.mu.Unlock()
+	if err != nil {
+		return nil, localtoken.Stats{}, err
+	}
+	if gate != nil {
+		<-gate
+	}
 	return tokens, localtoken.Stats{FilesScanned: 1, FilesMatched: len(tokens)}, nil
+}
+
+func (h *harness) setScanGate(gate <-chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.scanGate = gate
+}
+
+func (h *harness) setInfoGate(gate <-chan struct{}) {
+	h.fb.setInfoGate(gate)
 }
 
 func (h *harness) fakeLogin(ctx context.Context, cfg auth.Config, opts auth.LoginOptions) (*auth.ExchangeResult, error) {
@@ -844,10 +883,15 @@ func TestLoginOnboardingPendingCancelCopyOpenAndRetry(t *testing.T) {
 
 	h.click("Sign in with browser")
 	h.waitFor("login URL shown", func() bool {
+		info, ok := h.tt.AccessByRole(ui.RoleTextField, "Login URL")
 		return h.app.loginBusy.Peek() &&
 			h.tt.HasText("Waiting for browser sign-in…") &&
-			h.tt.HasText(loginURL)
+			ok && info.Value == loginURL
 	})
+	loginField := h.fieldInfo("Login URL")
+	if !loginField.ReadOnly {
+		t.Error("Login URL field should be read-only")
+	}
 	if _, ok := h.tt.AccessByRole(ui.RoleProgress, "Waiting for browser sign-in"); !ok {
 		t.Error("missing pending login spinner")
 	}
@@ -880,8 +924,8 @@ func TestLoginOnboardingPendingCancelCopyOpenAndRetry(t *testing.T) {
 	h.waitFor("login cancelled", func() bool {
 		return !h.app.loginBusy.Peek() && h.tt.HasText("Login cancelled.")
 	})
-	if h.tt.HasText(loginURL) {
-		t.Error("login URL still shown after cancel")
+	if _, ok := h.tt.AccessByRole(ui.RoleTextField, "Login URL"); ok {
+		t.Error("login URL field still shown after cancel")
 	}
 	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Cancel Login"); ok {
 		t.Error("Cancel Login button still shown after cancel")
@@ -943,7 +987,8 @@ func TestLoginCompletionClearsPendingState(t *testing.T) {
 
 	h.click("Sign in with browser")
 	h.waitFor("login URL shown", func() bool {
-		return h.app.loginBusy.Peek() && h.tt.HasText(loginURL)
+		info, ok := h.tt.AccessByRole(ui.RoleTextField, "Login URL")
+		return h.app.loginBusy.Peek() && ok && info.Value == loginURL
 	})
 	close(gate)
 	h.waitFor("login completed", func() bool {
@@ -951,8 +996,8 @@ func TestLoginCompletionClearsPendingState(t *testing.T) {
 			!h.app.loginBusy.Peek() &&
 			h.app.loginURL.Peek() == ""
 	})
-	if h.tt.HasText(loginURL) {
-		t.Error("login URL still shown after completion")
+	if _, ok := h.tt.AccessByRole(ui.RoleTextField, "Login URL"); ok {
+		t.Error("login URL field still shown after completion")
 	}
 	if _, ok := h.tt.AccessByRole(ui.RoleButton, "Cancel Login"); ok {
 		t.Error("Cancel Login button still shown after completion")
@@ -1056,7 +1101,8 @@ func TestAddAccountDialogCancelsPendingLoginOnClose(t *testing.T) {
 	h.waitDialog("Add Account")
 	h.click("Sign in with browser")
 	h.waitFor("dialog login pending", func() bool {
-		return h.app.loginBusy.Peek() && h.tt.HasText("Waiting for browser sign-in…") && h.tt.HasText(loginURL)
+		info, ok := h.tt.AccessByRole(ui.RoleTextField, "Login URL")
+		return h.app.loginBusy.Peek() && h.tt.HasText("Waiting for browser sign-in…") && ok && info.Value == loginURL
 	})
 	h.click("Close")
 	h.waitFor("dialog closed and login cancelled", func() bool {
@@ -1822,7 +1868,7 @@ func TestRemoveAccountDialogCancelConfirmAndLiveRefusal(t *testing.T) {
 	h.waitDialog("Remove account?")
 	h.click("Remove Account")
 	h.waitFor("account removed", func() bool {
-		return h.tt.HasText("Connect your first account") && h.tt.HasText("Account removed.")
+		return h.tt.HasText("Connect your first account") && h.tt.HasText("Account removed: Main (@removeme).")
 	})
 	if accounts, _ := h.st.ListAccounts(); len(accounts) != 0 {
 		t.Errorf("accounts after remove = %v", accounts)
@@ -1861,7 +1907,7 @@ func TestRemoveAccountDialogCancelConfirmAndLiveRefusal(t *testing.T) {
 	h2.waitDialog("Remove account?")
 	h2.click("Remove Account")
 	h2.waitFor("removed after end", func() bool {
-		return h2.tt.HasText("Connect your first account") && h2.tt.HasText("Account removed.")
+		return h2.tt.HasText("Connect your first account") && h2.tt.HasText("Account removed: Main (@liveremove).")
 	})
 	h2.checkClean()
 	h.checkClean()
@@ -2463,6 +2509,759 @@ func TestLiveLayoutFitsAtDefaultWindow(t *testing.T) {
 	} else {
 		checkAboveStatus("Live elapsed timer", timer.Bounds)
 	}
+	h.checkClean()
+}
+
+func TestSidebarRowAccessibilityExposesDetails(t *testing.T) {
+	h := newHarness(t)
+	a := h.seedAccount("tok-row-a", "alice", "Main", new(true), "approved")
+	h.seedAccount("tok-row-b", "bob", "Main", new(true), "approved")
+	h.setLive(a.ID, &store.LiveState{
+		StreamID: "stream-row", RTMP: "rtmp://live.example/row", Key: "row-key",
+		Title: "Row Stream", Category: "Game", StartedAt: "2026-12-20T12:00:00Z",
+	})
+	h.start("")
+	h.waitToken()
+
+	var rows []ui.AccessInfo
+	for _, info := range h.tt.AccessAll() {
+		if info.Role == ui.RoleListItem && info.Name == "Account: Main" {
+			rows = append(rows, info)
+		}
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows named Account: Main = %d, want 2", len(rows))
+	}
+	if !rows[0].Selected || rows[1].Selected {
+		t.Errorf("selected states = %v, %v; want first selected only", rows[0].Selected, rows[1].Selected)
+	}
+	for _, want := range []string{"@alice", "LIVE", "Eligible", "Active"} {
+		if !strings.Contains(rows[0].Description, want) {
+			t.Errorf("selected row description %q missing %q", rows[0].Description, want)
+		}
+	}
+	if !strings.Contains(rows[1].Description, "@bob") || !strings.Contains(rows[1].Description, "Eligible") {
+		t.Errorf("other row description = %q, want @bob and Eligible", rows[1].Description)
+	}
+	if strings.Contains(rows[1].Description, "Active") {
+		t.Errorf("non-active row description = %q, should not say Active", rows[1].Description)
+	}
+	seen := map[string]bool{}
+	for _, info := range h.tt.AccessAll() {
+		seen[info.Name] = true
+	}
+	for _, want := range []string{"@alice", "@bob", "LIVE", "Eligible", "Active"} {
+		if !seen[want] {
+			t.Errorf("accessibility tree missing text %q", want)
+		}
+	}
+
+	h.click("Remove")
+	h.waitFor("live remove refusal", func() bool {
+		return h.tt.HasText("Stop the live stream before removing this account.")
+	})
+	row, ok := h.tt.AccessNamed("Account: Main")
+	if !ok || !strings.Contains(row.Description, "Account error") {
+		t.Errorf("selected row description = %q (ok %v), want Account error", row.Description, ok)
+	}
+	h.checkClean()
+}
+
+func TestStatusTransitionsAreAnnounced(t *testing.T) {
+	t.Run("preview starting status", func(t *testing.T) {
+		h := newHarness(t)
+		acct := h.seedAccount("tok-status-preview", "statususer", "Main", new(true), "approved")
+		h.setDefaults(acct.ID, store.Defaults{Title: "Status Stream", Category: "Game", CategoryID: "1"})
+		gate := make(chan struct{})
+		h.setInfoGate(gate)
+		h.start("")
+		h.waitToken()
+
+		h.tt.UseScreenReader()
+		h.tt.Frame()
+		h.click("Go Live")
+		h.waitFor("starting status", func() bool { return h.tt.HasText("Starting stream…") })
+		ann := h.tt.Announcements()
+		if countAccessItemsContaining(ann, "Starting stream…") != 1 {
+			t.Errorf("status announcements = %q, want Starting stream… once", ann)
+		}
+		close(gate)
+		h.waitDialog("Review your LIVE")
+		h.click("Cancel")
+		h.waitFor("review closed", func() bool {
+			_, open := h.dialogInfo("Review your LIVE")
+			return !open
+		})
+		h.checkClean()
+	})
+
+	t.Run("end live status", func(t *testing.T) {
+		h := newHarness(t)
+		acct := h.seedAccount("tok-status-end", "statusend", "Main", new(true), "approved")
+		h.setDefaults(acct.ID, store.Defaults{Title: "Ending Status", Category: "Game", CategoryID: "1"})
+		h.setLive(acct.ID, &store.LiveState{
+			StreamID: "stream-status-end", RTMP: "rtmp://live.example/status", Key: "status-key",
+			Title: "Ending Status", Category: "Game", StartedAt: "2026-12-20T12:00:00Z",
+		})
+		gate := make(chan struct{})
+		h.fb.setEndGate(gate)
+		h.start("")
+		h.waitToken()
+
+		h.tt.UseScreenReader()
+		h.tt.Frame()
+		h.click("End Live")
+		h.waitDialog("End LIVE?")
+		h.click("End Live Now")
+		h.waitFor("ending status", func() bool { return h.tt.HasText("Ending stream…") })
+		ann := h.tt.Announcements()
+		if countAccessItemsContaining(ann, "Ending stream…") != 1 {
+			t.Errorf("status announcements = %q, want Ending stream… once", ann)
+		}
+		close(gate)
+		h.waitFor("end finished", func() bool {
+			acct := h.app.selected.Peek()
+			return acct != nil && acct.Live == nil
+		})
+		h.checkClean()
+	})
+}
+
+func TestFailedStartErrorPersistsAfterDialogClosedAndClears(t *testing.T) {
+	h := newHarness(t)
+	acct := h.seedAccount("tok-start-err", "starterr", "Main", new(true), "approved")
+	h.setDefaults(acct.ID, store.Defaults{Title: "Title", Category: "Game", CategoryID: "1"})
+	h.fb.setStartErr(apperr.New(apperr.CodeEligibilityDenied, "TikTok says you cannot go live"))
+	h.start("")
+	h.waitToken()
+
+	h.click("Go Live")
+	h.waitDialog("Review your LIVE")
+	h.click("Go Live Now")
+	h.waitFor("start error in dialog", func() bool {
+		return h.tt.HasText("TikTok says you cannot go live") && !h.app.opBusy(opStart, acct.ID)
+	})
+	if h.app.streamError.Peek() == "" {
+		t.Error("streamError not set on failed start")
+	}
+	if _, open := h.dialogInfo("Review your LIVE"); !open {
+		t.Fatal("review dialog closed after failed start")
+	}
+	h.click("Cancel")
+	h.waitFor("dialog closed, error still shown", func() bool {
+		_, open := h.dialogInfo("Review your LIVE")
+		return !open && h.tt.HasText("TikTok says you cannot go live")
+	})
+	if !h.tt.HasText("Stream action failed.") {
+		t.Errorf("missing failed stream status; texts: %q", h.tt.Texts())
+	}
+	if h.tt.HasText("Starting stream…") {
+		t.Error("stale Starting stream status shown after failed start")
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleAlert, ""); !ok {
+		t.Error("failed start error should be an alert")
+	}
+
+	h.click("Go Live")
+	h.waitDialog("Review your LIVE")
+	if h.app.streamError.Peek() != "" {
+		t.Errorf("new Go Live attempt did not clear streamError: %q", h.app.streamError.Peek())
+	}
+	h.click("Cancel")
+	h.waitFor("review closed again", func() bool {
+		_, open := h.dialogInfo("Review your LIVE")
+		return !open
+	})
+	h.checkClean()
+}
+
+func TestFailedStartWithReviewClosedAndSwitchClearsError(t *testing.T) {
+	h := newHarness(t)
+	a := h.seedAccount("tok-start-closed-a", "alpha", "Alpha", new(true), "approved")
+	b := h.seedAccount("tok-start-closed-b", "beta", "Beta", new(true), "approved")
+	h.setDefaults(a.ID, store.Defaults{Title: "Alpha Title", Category: "Game", CategoryID: "1"})
+	h.fb.setStartResult(&streamlabs.StartResult{ID: "stream-closed", RTMP: "rtmp://live.example/closed", Key: "closed-key"})
+	gate := make(chan struct{})
+	h.fb.setStartGate(gate)
+	h.start("")
+	h.waitToken()
+
+	h.fb.setStartErr(errors.New("start failed after switch"))
+	h.click("Go Live")
+	h.waitDialog("Review your LIVE")
+	h.click("Go Live Now")
+	h.waitFor("start pending", func() bool {
+		calls, _, _, _ := h.fb.startInfo()
+		return calls >= 1
+	})
+	// Switch away closes the review dialog for the in-flight start; switch back
+	// with the review already closed.
+	h.app.selectAccount(b.ID)
+	h.waitFor("switched to beta", func() bool {
+		_, open := h.dialogInfo("Review your LIVE")
+		return h.app.selectedID.Peek() == b.ID && !open
+	})
+	h.app.selectAccount(a.ID)
+	h.waitFor("switched back to alpha", func() bool { return h.app.selectedID.Peek() == a.ID })
+	if _, open := h.dialogInfo("Review your LIVE"); open {
+		t.Fatal("review dialog reopened after account switch")
+	}
+
+	close(gate)
+	h.waitFor("error recorded after switch", func() bool {
+		return !h.app.opBusy(opStart, a.ID) && h.app.streamError.Peek() == "start failed after switch"
+	})
+	if !h.tt.HasText("start failed after switch") {
+		t.Errorf("missing start error after reselect; texts: %q", h.tt.Texts())
+	}
+	if !h.tt.HasText("Stream action failed.") {
+		t.Errorf("missing failed status; texts: %q", h.tt.Texts())
+	}
+	if h.tt.HasText("Starting stream…") {
+		t.Error("stale Starting stream status shown after error")
+	}
+
+	h.click("Account: Beta")
+	h.waitFor("beta selected", func() bool { return h.app.selectedID.Peek() == b.ID })
+	if h.tt.HasText("Stream action failed.") || h.app.streamError.Peek() != "" {
+		t.Error("Beta should not show Alpha's stream error")
+	}
+	h.checkClean()
+}
+
+func TestReviewRefusesDismissalAndRemoveBlockedWhileBusy(t *testing.T) {
+	t.Run("review escape during start", func(t *testing.T) {
+		h := newHarness(t)
+		acct := h.seedAccount("tok-review-busy", "reviewbusy", "Main", new(true), "approved")
+		h.setDefaults(acct.ID, store.Defaults{Title: "Busy Review", Category: "Game", CategoryID: "1"})
+		h.fb.setStartResult(&streamlabs.StartResult{ID: "stream-review-busy", RTMP: "rtmp://live.example/review-busy", Key: "review-busy-key"})
+		gate := make(chan struct{})
+		h.fb.setStartGate(gate)
+		h.start("")
+		h.waitToken()
+
+		h.click("Go Live")
+		h.waitDialog("Review your LIVE")
+		h.click("Go Live Now")
+		h.waitFor("start pending", func() bool {
+			calls, _, _, _ := h.fb.startInfo()
+			return calls >= 1
+		})
+		h.tt.Key(0, ui.KeyEscape)
+		h.tt.Frame()
+		h.tt.Frame()
+		if _, open := h.dialogInfo("Review your LIVE"); !open {
+			t.Fatal("Escape dismissed the Review dialog while StartStream is pending")
+		}
+		if !h.app.reviewOpen.Peek() {
+			t.Error("reviewOpen signal false while start pending")
+		}
+		h.tt.ClickAt(ui.Point{X: 2, Y: 2})
+		h.tt.Frame()
+		h.tt.Frame()
+		if _, open := h.dialogInfo("Review your LIVE"); !open {
+			t.Fatal("backdrop press dismissed the Review dialog while StartStream is pending")
+		}
+		if calls, _, _, _ := h.fb.startInfo(); calls != 1 {
+			t.Errorf("StartStream calls = %d, want 1", calls)
+		}
+		close(gate)
+		h.waitFor("start completed", func() bool {
+			acct := h.app.selected.Peek()
+			return acct != nil && acct.Live != nil && !h.app.opBusy(opStart, acct.ID)
+		})
+		if _, open := h.dialogInfo("Review your LIVE"); open {
+			t.Error("Review dialog remained open after start completed")
+		}
+		h.checkClean()
+	})
+
+	t.Run("remove refused during preview", func(t *testing.T) {
+		h := newHarness(t)
+		acct := h.seedAccount("tok-remove-busy", "removebusy", "Main", new(true), "approved")
+		h.setDefaults(acct.ID, store.Defaults{Title: "Preview Busy", Category: "Game", CategoryID: "1"})
+		gate := make(chan struct{})
+		h.setInfoGate(gate)
+		h.start("")
+		h.waitToken()
+
+		h.click("Go Live")
+		h.waitFor("preview busy", func() bool { return h.tt.HasText("Starting stream…") })
+		remove := h.button("Remove")
+		if !remove.Disabled || !remove.Busy {
+			t.Errorf("Remove should be disabled and busy during preview: %+v", remove)
+		}
+		h.click("Remove")
+		h.waitFor("remove refusal", func() bool {
+			return h.tt.HasText("Wait for the current stream action to finish before removing this account.")
+		})
+		if _, open := h.dialogInfo("Remove account?"); open {
+			t.Error("Remove dialog opened during preview")
+		}
+		if accounts, _ := h.st.ListAccounts(); len(accounts) != 1 {
+			t.Errorf("accounts = %v, want account kept", accounts)
+		}
+		h.app.confirmRemove()
+		if accounts, _ := h.st.ListAccounts(); len(accounts) != 1 {
+			t.Errorf("accounts after confirmRemove during preview = %v, want kept", accounts)
+		}
+		close(gate)
+		h.waitDialog("Review your LIVE")
+		h.click("Cancel")
+		h.waitFor("review closed", func() bool {
+			_, open := h.dialogInfo("Review your LIVE")
+			return !open
+		})
+		h.checkClean()
+	})
+}
+
+func TestPerAccountSaveBusyAndSwitch(t *testing.T) {
+	h := newHarness(t)
+	a := h.seedAccount("tok-save-a", "alice", "Alpha", new(true), "approved")
+	b := h.seedAccount("tok-save-b", "bob", "Beta", new(true), "approved")
+	h.start("")
+	h.waitToken()
+
+	gateA := make(chan struct{})
+	gateB := make(chan struct{})
+	startA := make(chan struct{})
+	startB := make(chan struct{})
+	var onceA, onceB sync.Once
+	h.app.updateAccount = func(id string, mutate func(*store.Account) error) (*store.Account, error) {
+		switch id {
+		case a.ID:
+			onceA.Do(func() { close(startA) })
+			<-gateA
+		case b.ID:
+			onceB.Do(func() { close(startB) })
+			<-gateB
+		}
+		return h.st.UpdateAccount(id, mutate)
+	}
+
+	h.focus("Stream Title")
+	h.tt.Type("Alice Saved")
+	h.click("Save Defaults")
+	h.waitFor("alpha save started", func() bool {
+		select {
+		case <-startA:
+			return true
+		default:
+			return false
+		}
+	})
+	if save := h.button("Save Defaults"); !save.Disabled || !save.Busy {
+		t.Errorf("Alpha Save Defaults should be busy while saving: %+v", save)
+	}
+
+	h.click("Account: Beta")
+	h.waitFor("beta selected", func() bool { return h.app.selectedID.Peek() == b.ID })
+	h.waitToken()
+	betaSave := h.button("Save Defaults")
+	if betaSave.Disabled || betaSave.Busy {
+		t.Errorf("Beta should not inherit Alpha's save busy state: %+v", betaSave)
+	}
+	h.focus("Stream Title")
+	h.tt.Type("Bob Saved")
+	h.click("Save Defaults")
+	h.waitFor("beta save started", func() bool {
+		select {
+		case <-startB:
+			return true
+		default:
+			return false
+		}
+	})
+	if save := h.button("Save Defaults"); !save.Disabled || !save.Busy {
+		t.Errorf("Beta Save Defaults should be busy while saving: %+v", save)
+	}
+
+	close(gateA)
+	h.waitFor("alpha save completed while beta pending", func() bool {
+		return !h.app.opBusy(opSave, a.ID) && h.app.opBusy(opSave, b.ID)
+	})
+	if !h.app.configBusy.Peek() {
+		t.Error("global configBusy should remain true while Beta save is pending")
+	}
+	betaSave = h.button("Save Defaults")
+	if !betaSave.Disabled || !betaSave.Busy {
+		t.Errorf("Alpha completion cleared Beta's busy state: %+v", betaSave)
+	}
+	if h.app.selectedID.Peek() != b.ID {
+		t.Errorf("selection changed to %q during saves", h.app.selectedID.Peek())
+	}
+
+	close(gateB)
+	h.waitFor("beta save completed", func() bool {
+		return !h.app.opBusy(opSave, b.ID) && h.tt.HasText("Saved for @bob.")
+	})
+	storedA, _ := h.st.GetAccount(a.ID)
+	storedB, _ := h.st.GetAccount(b.ID)
+	if storedA == nil || storedA.Defaults.Title != "Alice Saved" {
+		t.Errorf("Alpha defaults = %+v", storedA)
+	}
+	if storedB == nil || storedB.Defaults.Title != "Bob Saved" {
+		t.Errorf("Beta defaults = %+v", storedB)
+	}
+	if save := h.button("Save Defaults"); save.Disabled || save.Busy {
+		t.Errorf("Beta Save Defaults should be enabled after completion: %+v", save)
+	}
+	h.checkClean()
+}
+
+func TestPerAccountRefreshBusyAndSwitch(t *testing.T) {
+	h := newHarness(t)
+	a := h.seedAccount("tok-refresh-a", "alice", "Alpha", new(true), "approved")
+	b := h.seedAccount("tok-refresh-b", "bob", "Beta", new(true), "approved")
+	gate := make(chan struct{})
+	h.setInfoGate(gate)
+	h.start("")
+	h.waitToken()
+
+	h.click("Refresh")
+	h.waitFor("alpha refresh busy", func() bool {
+		row, ok := h.tt.AccessNamed("Account: Alpha")
+		return h.button("Refresh").Disabled && ok && strings.Contains(row.Description, "Checking")
+	})
+
+	h.click("Account: Beta")
+	h.waitFor("beta selected", func() bool { return h.app.selectedID.Peek() == b.ID })
+	h.waitToken()
+	rowB, ok := h.tt.AccessNamed("Account: Beta")
+	if !ok || strings.Contains(rowB.Description, "Checking") {
+		t.Errorf("Beta row description = %q, should not show Checking", rowB.Description)
+	}
+	rowA, ok := h.tt.AccessNamed("Account: Alpha")
+	if !ok || !strings.Contains(rowA.Description, "Checking") {
+		t.Errorf("Alpha row description = %q, should keep Checking while pending", rowA.Description)
+	}
+	if h.button("Refresh").Disabled {
+		t.Error("Beta Refresh should be enabled while Alpha refresh is pending")
+	}
+	if strings.Contains(h.button("Refresh").Description, "Refreshing") {
+		t.Errorf("Beta Refresh tooltip = %q, should not show Alpha busy reason", h.button("Refresh").Description)
+	}
+
+	h.click("Account: Alpha")
+	h.waitFor("alpha selected again", func() bool { return h.app.selectedID.Peek() == a.ID })
+	h.waitToken()
+	if !h.button("Refresh").Disabled || !strings.Contains(h.button("Refresh").Description, "Refreshing") {
+		t.Errorf("Alpha Refresh should restore busy state: %+v", h.button("Refresh"))
+	}
+	close(gate)
+	h.waitFor("alpha refresh completed", func() bool {
+		return !h.app.opBusy(opRefresh, a.ID) && h.tt.HasText("Account refreshed.")
+	})
+	if h.button("Refresh").Disabled {
+		t.Error("Alpha Refresh should be enabled after completion")
+	}
+	h.checkClean()
+}
+
+func TestPerAccountStreamBusyAttribution(t *testing.T) {
+	t.Run("preview busy", func(t *testing.T) {
+		h := newHarness(t)
+		a := h.seedAccount("tok-prev-a", "alice", "Alpha", new(true), "approved")
+		h.seedAccount("tok-prev-b", "bob", "Beta", new(true), "approved")
+		h.setDefaults(a.ID, store.Defaults{Title: "Alpha Preview", Category: "Game", CategoryID: "1"})
+		gate := make(chan struct{})
+		h.setInfoGate(gate)
+		h.start("")
+		h.waitToken()
+
+		h.click("Go Live")
+		h.waitFor("alpha preview busy", func() bool {
+			return h.tt.HasText("Starting stream…") && h.button("Go Live").Disabled && h.button("Go Live").Busy
+		})
+		if _, ok := h.tt.AccessByRole(ui.RoleProgress, "Stream operation in progress"); !ok {
+			t.Error("missing spinner while Alpha preview is pending")
+		}
+
+		h.click("Account: Beta")
+		h.waitFor("beta selected", func() bool { return h.app.selectedID.Peek() != "" && h.tt.HasText("@bob") })
+		h.waitToken()
+		if h.tt.HasText("Starting stream…") {
+			t.Errorf("Beta should not show Alpha's Starting status; texts: %q", h.tt.Texts())
+		}
+		if _, ok := h.tt.AccessByRole(ui.RoleProgress, "Stream operation in progress"); ok {
+			t.Error("Beta should not show Alpha's stream spinner")
+		}
+		if h.button("Go Live").Disabled || h.button("Go Live").Busy {
+			t.Errorf("Beta Go Live should be usable: %+v", h.button("Go Live"))
+		}
+		if h.button("Remove").Disabled {
+			t.Errorf("Beta Remove should not be disabled by Alpha preview: %+v", h.button("Remove"))
+		}
+
+		h.click("Account: Alpha")
+		h.waitFor("alpha selected again", func() bool { return h.tt.HasText("Starting stream…") })
+		h.waitToken()
+		if !h.button("Go Live").Disabled || !h.button("Go Live").Busy {
+			t.Errorf("Alpha Go Live should restore pending busy state: %+v", h.button("Go Live"))
+		}
+		if _, ok := h.tt.AccessByRole(ui.RoleProgress, "Stream operation in progress"); !ok {
+			t.Error("Alpha stream spinner not restored after switching back")
+		}
+		close(gate)
+		h.waitDialog("Review your LIVE")
+		h.click("Cancel")
+		h.waitFor("review closed", func() bool {
+			_, open := h.dialogInfo("Review your LIVE")
+			return !open
+		})
+		h.checkClean()
+	})
+
+	t.Run("start busy", func(t *testing.T) {
+		h := newHarness(t)
+		a := h.seedAccount("tok-start-a", "alice", "Alpha", new(true), "approved")
+		b := h.seedAccount("tok-start-b", "bob", "Beta", new(true), "approved")
+		h.setDefaults(a.ID, store.Defaults{Title: "Alpha Start", Category: "Game", CategoryID: "1"})
+		h.fb.setStartResult(&streamlabs.StartResult{ID: "stream-start-a", RTMP: "rtmp://live.example/start-a", Key: "start-a-key"})
+		gate := make(chan struct{})
+		h.fb.setStartGate(gate)
+		h.start("")
+		h.waitToken()
+
+		h.click("Go Live")
+		h.waitDialog("Review your LIVE")
+		h.click("Go Live Now")
+		h.waitFor("start pending", func() bool {
+			calls, _, _, _ := h.fb.startInfo()
+			return calls >= 1
+		})
+		h.app.selectAccount(b.ID)
+		h.waitFor("beta selected, review closed", func() bool {
+			_, open := h.dialogInfo("Review your LIVE")
+			return h.app.selectedID.Peek() == b.ID && !open
+		})
+		h.waitToken()
+		if h.tt.HasText("Starting stream…") {
+			t.Errorf("Beta should not show Alpha's Starting status during start: %q", h.tt.Texts())
+		}
+		if _, ok := h.tt.AccessByRole(ui.RoleProgress, "Stream operation in progress"); ok {
+			t.Error("Beta should not show Alpha's stream spinner during start")
+		}
+		if h.button("Go Live").Disabled || h.button("Go Live").Busy {
+			t.Errorf("Beta Go Live should be usable during Alpha start: %+v", h.button("Go Live"))
+		}
+
+		h.app.selectAccount(a.ID)
+		h.waitFor("alpha selected with pending start", func() bool {
+			return h.app.selectedID.Peek() == a.ID && h.tt.HasText("Starting stream…")
+		})
+		if !h.button("Go Live").Disabled || !h.button("Go Live").Busy {
+			t.Errorf("Alpha Go Live should restore pending start state: %+v", h.button("Go Live"))
+		}
+		if _, ok := h.tt.AccessByRole(ui.RoleProgress, "Stream operation in progress"); !ok {
+			t.Error("Alpha stream spinner not restored after switching back")
+		}
+		if _, open := h.dialogInfo("Review your LIVE"); open {
+			t.Error("Review dialog reopened on account switch")
+		}
+		close(gate)
+		h.waitFor("alpha start completed", func() bool {
+			acct := h.app.selected.Peek()
+			return acct != nil && acct.Live != nil && !h.app.opBusy(opStart, a.ID)
+		})
+		if q := h.fieldValue("Stream URL"); q != "rtmp://live.example/start-a" {
+			t.Errorf("Alpha Stream URL = %q", q)
+		}
+		h.checkClean()
+	})
+
+	t.Run("stop busy", func(t *testing.T) {
+		h := newHarness(t)
+		a := h.seedAccount("tok-stop-a", "alice", "Alpha", new(true), "approved")
+		b := h.seedAccount("tok-stop-b", "bob", "Beta", new(true), "approved")
+		h.setDefaults(a.ID, store.Defaults{Title: "Alpha Live", Category: "Game", CategoryID: "1"})
+		h.setLive(a.ID, &store.LiveState{
+			StreamID: "stream-stop-a", RTMP: "rtmp://live.example/stop-a", Key: "stop-a-key",
+			Title: "Alpha Live", Category: "Game", StartedAt: "2026-12-20T12:00:00Z",
+		})
+		gate := make(chan struct{})
+		h.fb.setEndGate(gate)
+		h.start("")
+		h.waitToken()
+		_ = b
+
+		h.click("End Live")
+		h.waitDialog("End LIVE?")
+		h.click("End Live Now")
+		h.waitFor("alpha stopping", func() bool {
+			calls, _ := h.fb.endInfo()
+			return calls >= 1 && h.tt.HasText("Ending stream…")
+		})
+		if !h.button("End Live").Disabled || !h.button("End Live").Busy {
+			t.Errorf("Alpha End Live should be disabled and busy while stopping: %+v", h.button("End Live"))
+		}
+
+		h.click("Account: Beta")
+		h.waitFor("beta selected", func() bool { return h.app.selectedID.Peek() == b.ID })
+		h.waitToken()
+		if h.tt.HasText("Ending stream…") {
+			t.Errorf("Beta should not show Alpha's Ending status; texts: %q", h.tt.Texts())
+		}
+		if _, ok := h.tt.AccessByRole(ui.RoleProgress, "Stream operation in progress"); ok {
+			t.Error("Beta should not show Alpha's stream spinner while stopping")
+		}
+		if h.button("Go Live").Disabled || h.button("Go Live").Busy {
+			t.Errorf("Beta Go Live should be usable during Alpha stop: %+v", h.button("Go Live"))
+		}
+		if !h.button("End Live").Disabled {
+			t.Error("Beta End Live should be disabled since Beta is not live")
+		}
+
+		h.click("Account: Alpha")
+		h.waitFor("alpha selected again", func() bool { return h.tt.HasText("Ending stream…") })
+		h.waitToken()
+		if !h.button("End Live").Disabled || !h.button("End Live").Busy {
+			t.Errorf("Alpha End Live should restore pending busy state: %+v", h.button("End Live"))
+		}
+		if _, ok := h.tt.AccessByRole(ui.RoleProgress, "Stream operation in progress"); !ok {
+			t.Error("Alpha stream spinner not restored after switching back")
+		}
+		if q := h.fieldValue("Stream URL"); q != "rtmp://live.example/stop-a" {
+			t.Errorf("Alpha Stream URL while stopping = %q", q)
+		}
+		close(gate)
+		h.waitFor("alpha stop completed", func() bool {
+			acct := h.app.selected.Peek()
+			return acct != nil && acct.Live == nil && !h.app.opBusy(opStop, a.ID)
+		})
+		h.checkClean()
+	})
+}
+
+func TestAddDialogRefusesCloseWhileAddOrImportBusy(t *testing.T) {
+	t.Run("add token pending", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAccount("tok-existing-add", "existing", "Existing", new(true), "approved")
+		const token = "tok-blocked-add"
+		h.seedInfo(token, "blockedadd", new(true), "approved")
+		gate := make(chan struct{})
+		h.setInfoGate(gate)
+		h.start("")
+		h.waitToken()
+
+		h.click("Add Account")
+		h.waitDialog("Add Account")
+		h.openAdvanced()
+		h.focus("Access Token")
+		h.tt.Type(token)
+		h.focus("Account Label")
+		h.tt.Type("Blocked")
+		h.click("Add Token")
+		h.waitFor("add busy", func() bool { return h.app.addBusy.Peek() })
+
+		h.tt.Key(0, ui.KeyEscape)
+		h.tt.Frame()
+		h.tt.Frame()
+		if _, open := h.dialogInfo("Add Account"); !open {
+			t.Fatal("Escape dismissed Add Account while add is pending")
+		}
+		h.click("Close")
+		h.tt.Frame()
+		h.tt.Frame()
+		if _, open := h.dialogInfo("Add Account"); !open {
+			t.Fatal("Close dismissed Add Account while add is pending")
+		}
+		if h.app.tokenDraft.Peek() != token {
+			t.Errorf("draft was cleared while add pending: %q", h.app.tokenDraft.Peek())
+		}
+		close(gate)
+		h.waitFor("blocked account added", func() bool {
+			_, open := h.dialogInfo("Add Account")
+			return !open && h.tt.HasText("Account added: Blocked")
+		})
+		if accounts, _ := h.st.ListAccounts(); len(accounts) != 2 {
+			t.Errorf("accounts = %d, want 2", len(accounts))
+		}
+		h.assertNoSecret(token)
+		h.checkClean()
+	})
+
+	t.Run("import pending", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAccount("tok-existing-import", "existing", "Existing", new(true), "approved")
+		const token = "tok-blocked-import"
+		h.seedInfo(token, "imported", new(true), "approved")
+		h.setScanTokens(token)
+		gate := make(chan struct{})
+		h.setScanGate(gate)
+		h.start("")
+		h.waitToken()
+
+		h.click("Add Account")
+		h.waitDialog("Add Account")
+		h.click("Import from Streamlabs Desktop")
+		h.waitFor("import busy", func() bool { return h.app.importBusy.Peek() })
+
+		h.tt.Key(0, ui.KeyEscape)
+		h.tt.Frame()
+		h.tt.Frame()
+		if _, open := h.dialogInfo("Add Account"); !open {
+			t.Fatal("Escape dismissed Add Account while import is pending")
+		}
+		h.click("Close")
+		h.tt.Frame()
+		h.tt.Frame()
+		if _, open := h.dialogInfo("Add Account"); !open {
+			t.Fatal("Close dismissed Add Account while import is pending")
+		}
+		close(gate)
+		h.waitFor("import completed", func() bool {
+			_, open := h.dialogInfo("Add Account")
+			return !open && h.tt.HasText("Loaded 1 account(s) from Streamlabs Desktop.")
+		})
+		if accounts, _ := h.st.ListAccounts(); len(accounts) != 2 {
+			t.Errorf("accounts = %d, want 2", len(accounts))
+		}
+		h.assertNoSecret(token)
+		h.checkClean()
+	})
+}
+
+func TestCopyKeyFallbackWarningAndRecovery(t *testing.T) {
+	h := newHarness(t)
+	acct := h.seedAccount("tok-copy-fallback", "fallback", "Main", new(true), "approved")
+	const streamKey = "fallback-secret-key"
+	h.setLive(acct.ID, &store.LiveState{
+		StreamID: "stream-fallback", RTMP: "rtmp://live.example/fallback", Key: streamKey,
+		Title: "Fallback", Category: "Game", StartedAt: "2026-12-20T12:00:00Z",
+	})
+	oldWrite := writeConcealedText
+	t.Cleanup(func() { writeConcealedText = oldWrite })
+	writeConcealedText = func(text string) error { return errors.New("concealed clipboard unavailable") }
+	h.start("")
+	h.waitToken()
+
+	const msg = "Stream key copied (concealed clipboard unavailable)."
+	h.tt.UseScreenReader()
+	h.tt.Frame()
+	h.click("Copy Key")
+	h.waitFor("fallback warning", func() bool { return h.tt.HasText(msg) })
+	if _, ok := h.tt.AccessByRole(ui.RoleStatus, msg); !ok {
+		t.Errorf("fallback warning should be RoleStatus; statuses: %v", statusNames(h.tt.AccessAll()))
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleAlert, msg); ok {
+		t.Error("fallback warning should not be RoleAlert")
+	}
+	if got := h.tt.Clipboard(); got != streamKey {
+		t.Errorf("fallback clipboard = %q, want stream key", got)
+	}
+	ann := h.tt.Announcements()
+	if countAccessItemsContaining(ann, msg) != 1 {
+		t.Errorf("fallback announcements = %q, want message once", ann)
+	}
+	h.assertNoSecret(streamKey)
+
+	writeConcealedText = func(text string) error { return nil }
+	h.click("Copy Key")
+	h.waitFor("concealed copy succeeded", func() bool {
+		return h.tt.HasText("Stream key copied (concealed).") && !h.tt.HasText(msg)
+	})
 	h.checkClean()
 }
 

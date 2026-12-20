@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -22,14 +23,20 @@ import (
 const (
 	windowTitle    = "StreamLabs TikTok Stream Key Generator"
 	liveMonitorURL = "https://livecenter.tiktok.com/live_monitor?lang=en-US"
-	helpText       = "1. Connect your TikTok account in Streamlabs Desktop or use Load from PC / Login from Web.\n" +
-		"2. Enter the stream title and category, then save your configuration.\n" +
-		"3. Click Go Live to generate the stream URL and stream key.\n" +
-		"4. Paste them into your streaming software and check your stream in TikTok LIVE Monitor."
+	helpText       = "1. Connect your TikTok account with Sign in with browser, Import from Streamlabs Desktop, or an access token.\n" +
+		"2. Pick the stream title and category, then click Save Defaults.\n" +
+		"3. Click Go Live and confirm with Go Live Now to generate the stream URL and stream key.\n" +
+		"4. Paste them into your streaming software and check your stream in TikTok Live Monitor."
 
 	actionTimeout = 2 * time.Minute
 	loginTimeout  = 5 * time.Minute
 	updateTimeout = 15 * time.Second
+
+	statusStarting = "Starting stream…"
+	statusEnding   = "Ending stream…"
+	statusLive     = "You're live. Paste the stream URL and key into your streaming software."
+	statusFailed   = "Stream action failed."
+	statusReady    = "Ready to go live."
 )
 
 // guiOptions carries the GUI's injectable collaborators and startup state.
@@ -67,6 +74,23 @@ type tokenCheckKey struct {
 	ID  string
 	Seq int
 }
+
+// busyKey names one in-flight account operation. Operations are tracked per
+// account so work on one account never makes another look busy.
+type busyKey struct {
+	Op string
+	ID string
+}
+
+const (
+	opRefresh = "refresh"
+	opDefault = "default"
+	opRemove  = "remove"
+	opSave    = "save"
+	opPreview = "preview"
+	opStart   = "start"
+	opStop    = "stop"
+)
 
 // liveReview is the preflight confirmation shown before starting a stream.
 type liveReview struct {
@@ -128,19 +152,20 @@ type app struct {
 	configError *ui.Signal[string]
 
 	// Stream control/output.
-	previewBusy  *ui.Signal[bool]
-	liveBusy     *ui.Signal[bool]
-	stopBusy     *ui.Signal[bool]
-	streamURL    *ui.Signal[string]
-	streamKey    *ui.Signal[string]
-	streamNotice *ui.Signal[string]
-	streamError  *ui.Signal[string]
-	revealKey    *ui.Signal[bool]
-	liveTick     *ui.Signal[int]
-	reviewOpen   *ui.Signal[bool]
-	review       *ui.Signal[*liveReview]
-	reviewError  *ui.Signal[string]
-	endOpen      *ui.Signal[bool]
+	previewBusy   *ui.Signal[bool]
+	liveBusy      *ui.Signal[bool]
+	stopBusy      *ui.Signal[bool]
+	streamURL     *ui.Signal[string]
+	streamKey     *ui.Signal[string]
+	streamNotice  *ui.Signal[string]
+	streamError   *ui.Signal[string]
+	streamWarning *ui.Signal[string]
+	revealKey     *ui.Signal[bool]
+	liveTick      *ui.Signal[int]
+	reviewOpen    *ui.Signal[bool]
+	review        *ui.Signal[*liveReview]
+	reviewError   *ui.Signal[string]
+	endOpen       *ui.Signal[bool]
 
 	// Help and update check.
 	updateBusy   *ui.Signal[bool]
@@ -156,7 +181,11 @@ type app struct {
 	loginCancel      context.CancelFunc
 	loginGen         int
 	setActiveAccount func(id string) error
+	updateAccount    func(id string, mutate func(*store.Account) error) (*store.Account, error)
 	restoredLive     map[string]bool
+	busyOps          *ui.Signal[map[busyKey]int]
+	opSeq            int
+	reviewAllowClose bool
 }
 
 // newApp builds the GUI model from the store and injects defaults.
@@ -182,6 +211,10 @@ func newApp(svc *core.Service, opts guiOptions) *app {
 		setActiveAccount: func(id string) error {
 			return svc.Store.SetActiveAccount(id)
 		},
+		updateAccount: func(id string, mutate func(*store.Account) error) (*store.Account, error) {
+			return svc.Store.UpdateAccount(id, mutate)
+		},
+		busyOps: ui.NewSignalFunc(map[busyKey]int{}, maps.Equal),
 
 		accounts:   ui.NewSignalFunc([]store.Account{}, nil),
 		activeID:   ui.NewSignal(""),
@@ -222,19 +255,20 @@ func newApp(svc *core.Service, opts guiOptions) *app {
 		configBusy:  ui.NewSignal(false),
 		configError: ui.NewSignal(""),
 
-		previewBusy:  ui.NewSignal(false),
-		liveBusy:     ui.NewSignal(false),
-		stopBusy:     ui.NewSignal(false),
-		streamURL:    ui.NewSignal(""),
-		streamKey:    ui.NewSignal(""),
-		streamNotice: ui.NewSignal(""),
-		streamError:  ui.NewSignal(""),
-		revealKey:    ui.NewSignal(false),
-		liveTick:     ui.NewSignal(0),
-		reviewOpen:   ui.NewSignal(false),
-		review:       ui.NewSignal[*liveReview](nil),
-		reviewError:  ui.NewSignal(""),
-		endOpen:      ui.NewSignal(false),
+		previewBusy:   ui.NewSignal(false),
+		liveBusy:      ui.NewSignal(false),
+		stopBusy:      ui.NewSignal(false),
+		streamURL:     ui.NewSignal(""),
+		streamKey:     ui.NewSignal(""),
+		streamNotice:  ui.NewSignal(""),
+		streamError:   ui.NewSignal(""),
+		streamWarning: ui.NewSignal(""),
+		revealKey:     ui.NewSignal(false),
+		liveTick:      ui.NewSignal(0),
+		reviewOpen:    ui.NewSignal(false),
+		review:        ui.NewSignal[*liveReview](nil),
+		reviewError:   ui.NewSignal(""),
+		endOpen:       ui.NewSignal(false),
 
 		updateBusy:   ui.NewSignal(false),
 		updateNotice: ui.NewSignal(""),
@@ -255,6 +289,88 @@ func newApp(svc *core.Service, opts guiOptions) *app {
 		a.accountError.Set(userError(err))
 	}
 	return a
+}
+
+func (a *app) beginOp(op, id string) int {
+	a.opSeq++
+	next := make(map[busyKey]int, len(a.busyOps.Peek())+1)
+	maps.Copy(next, a.busyOps.Peek())
+	next[busyKey{Op: op, ID: id}] = a.opSeq
+	a.busyOps.Set(next)
+	a.syncOpSignals()
+	return a.opSeq
+}
+
+func (a *app) endOp(op, id string, token int) {
+	key := busyKey{Op: op, ID: id}
+	cur := a.busyOps.Peek()
+	if cur[key] != token {
+		return
+	}
+	next := make(map[busyKey]int, len(cur))
+	for k, v := range cur {
+		if k != key {
+			next[k] = v
+		}
+	}
+	a.busyOps.Set(next)
+	a.syncOpSignals()
+}
+
+func (a *app) anyOpBusy(op string) bool {
+	for k := range a.busyOps.Peek() {
+		if k.Op == op {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) syncOpSignals() {
+	a.refreshBusy.Set(a.anyOpBusy(opRefresh))
+	a.defaultBusy.Set(a.anyOpBusy(opDefault))
+	a.removeBusy.Set(a.anyOpBusy(opRemove))
+	a.configBusy.Set(a.anyOpBusy(opSave))
+	a.previewBusy.Set(a.anyOpBusy(opPreview))
+	a.liveBusy.Set(a.anyOpBusy(opStart))
+	a.stopBusy.Set(a.anyOpBusy(opStop))
+}
+
+// opBusy reads the busy map for handlers (no subscription).
+func (a *app) opBusy(op, id string) bool {
+	return id != "" && a.busyOps.Peek()[busyKey{Op: op, ID: id}] != 0
+}
+
+// opBusyView reads the busy map inside a binding, following changes.
+func (a *app) opBusyView(op, id string) bool {
+	return id != "" && a.busyOps.Get()[busyKey{Op: op, ID: id}] != 0
+}
+
+func (a *app) streamBusy(id string) bool {
+	return a.opBusy(opPreview, id) || a.opBusy(opStart, id) || a.opBusy(opStop, id)
+}
+
+func (a *app) streamBusyView(id string) bool {
+	return a.opBusyView(opPreview, id) || a.opBusyView(opStart, id) || a.opBusyView(opStop, id)
+}
+
+func (a *app) reviewStartBusy() bool {
+	rv := a.review.Peek()
+	return rv != nil && a.opBusy(opStart, rv.AccountID)
+}
+
+func (a *app) reviewStartBusyView() bool {
+	rv := a.review.Get()
+	return rv != nil && a.opBusyView(opStart, rv.AccountID)
+}
+
+func (a *app) closeReviewForAccountChange() {
+	if a.reviewOpen.Peek() && a.reviewStartBusy() {
+		a.reviewAllowClose = true
+	}
+	a.reviewOpen.Set(false)
+	a.review.Set(nil)
+	a.reviewError.Set("")
 }
 
 func (a *app) storeSnapshot() ([]store.Account, string, error) {
@@ -401,9 +517,8 @@ func (a *app) loadAccount(acct store.Account) {
 	a.accountWarning.Set("")
 	a.streamNotice.Set("")
 	a.streamError.Set("")
-	a.reviewOpen.Set(false)
-	a.review.Set(nil)
-	a.reviewError.Set("")
+	a.streamWarning.Set("")
+	a.closeReviewForAccountChange()
 	a.endOpen.Set(false)
 	a.removeOpen.Set(false)
 	a.revealKey.Set(false)
@@ -412,7 +527,6 @@ func (a *app) loadAccount(acct store.Account) {
 	a.searchBusy.Set(false)
 	a.suggestions.Set([]categorySuggestion{})
 	a.configError.Set("")
-	a.configBusy.Set(false)
 
 	title := cp.Defaults.Title
 	if title == "" && cp.Live != nil {
@@ -460,20 +574,15 @@ func (a *app) clearSelection() {
 	a.streamKey.Set("")
 	a.revealKey.Set(false)
 	a.removeOpen.Set(false)
-	a.removeBusy.Set(false)
-	a.refreshBusy.Set(false)
-	a.defaultBusy.Set(false)
 	a.accountNotice.Set("")
 	a.accountError.Set("")
 	a.accountWarning.Set("")
 	a.streamNotice.Set("")
 	a.streamError.Set("")
-	a.reviewOpen.Set(false)
-	a.review.Set(nil)
-	a.reviewError.Set("")
+	a.streamWarning.Set("")
+	a.closeReviewForAccountChange()
 	a.endOpen.Set(false)
 	a.configError.Set("")
-	a.configBusy.Set(false)
 	a.hasToken.Set(false)
 	a.tokenTick.Update(func(n int) int { return n + 1 })
 }
@@ -690,6 +799,28 @@ func (a *app) setAddOutcome(msg, warn string) {
 	a.advancedOpen.Set(false)
 }
 
+func (a *app) reportAddError(msg string) {
+	a.addNotice.Set("")
+	a.addWarning.Set("")
+	a.addError.Set(msg)
+	if !a.addDialogOpen.Peek() && len(a.accounts.Peek()) > 0 {
+		a.accountError.Set(msg)
+	}
+}
+
+// setStaleAddOutcome shows add/import/login completion feedback when the
+// completion belongs to an old selection or the dialog was closed: the add
+// surface when it is visible, otherwise the selected account's notice area.
+func (a *app) setStaleAddOutcome(msg, warn string) {
+	if a.addDialogOpen.Peek() || len(a.accounts.Peek()) == 0 {
+		a.addNotice.Set(msg)
+		a.addWarning.Set(warn)
+		return
+	}
+	a.accountNotice.Set(msg)
+	a.accountWarning.Set(warn)
+}
+
 func (a *app) addToken() {
 	if a.addBusy.Peek() || a.importBusy.Peek() || a.loginBusy.Peek() {
 		return
@@ -723,7 +854,7 @@ func (a *app) addToken() {
 		c.Post(func() {
 			a.addBusy.Set(false)
 			if err != nil {
-				a.addError.Set(userError(err))
+				a.reportAddError(userError(err))
 				return
 			}
 			title := accountTitle(added.Account)
@@ -734,8 +865,7 @@ func (a *app) addToken() {
 			warn := warningsText(added.Warnings)
 			if epoch != a.selectionEpoch {
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
-				a.addNotice.Set(msg)
-				a.addWarning.Set(warn)
+				a.setStaleAddOutcome(msg, warn)
 				clearString(a.tokenDraft, a.labelDraft)
 				a.tokenFieldErr.Set("")
 				announceOutcome(c, msg, warn)
@@ -779,7 +909,7 @@ func (a *app) loadFromPC() {
 		c.Post(func() {
 			a.importBusy.Set(false)
 			if err != nil {
-				a.addError.Set(userError(err))
+				a.reportAddError(userError(err))
 				return
 			}
 			switch {
@@ -796,8 +926,7 @@ func (a *app) loadFromPC() {
 				target := res.Added[0].Account.ID
 				if epoch != a.selectionEpoch {
 					a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
-					a.addNotice.Set(msg)
-					a.addWarning.Set(warn)
+					a.setStaleAddOutcome(msg, warn)
 					announceOutcome(c, msg, warn)
 					return
 				}
@@ -805,11 +934,11 @@ func (a *app) loadFromPC() {
 				a.setAddOutcome(msg, warn)
 				announceOutcome(c, msg, warn)
 			case len(res.Invalid) > 0:
-				a.addError.Set("Could not import local token(s): " + res.Invalid[0].Message)
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
+				a.reportAddError("Could not import local token(s): " + res.Invalid[0].Message)
 			default:
-				a.addNotice.Set("No Streamlabs Desktop tokens found.")
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
+				a.setStaleAddOutcome("No Streamlabs Desktop tokens found.", "")
 			}
 		})
 	}()
@@ -876,9 +1005,7 @@ func (a *app) loginFromWeb() {
 			a.loginBusy.Set(false)
 			a.loginURL.Set("")
 			if err != nil {
-				a.addNotice.Set("")
-				a.addWarning.Set("")
-				a.addError.Set(userError(err))
+				a.reportAddError(userError(err))
 				return
 			}
 			title := accountTitle(added.Account)
@@ -887,8 +1014,7 @@ func (a *app) loginFromWeb() {
 			a.labelDraft.Set("")
 			if epoch != a.selectionEpoch {
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
-				a.addNotice.Set(msg)
-				a.addWarning.Set(warn)
+				a.setStaleAddOutcome(msg, warn)
 				announceOutcome(c, msg, warn)
 				return
 			}
@@ -934,19 +1060,18 @@ func (a *app) openLoginURL() {
 }
 
 func (a *app) refreshAccount() {
-	if a.refreshBusy.Peek() {
-		return
-	}
 	acct := a.selected.Peek()
 	if acct == nil {
 		return
 	}
 	id := acct.ID
+	if a.opBusy(opRefresh, id) {
+		return
+	}
 	c := ui.Current()
-	epoch := a.selectionEpoch
 	a.accountNotice.Set("")
 	a.accountError.Set("")
-	a.refreshBusy.Set(true)
+	token := a.beginOp(opRefresh, id)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
@@ -957,14 +1082,14 @@ func (a *app) refreshAccount() {
 			accounts, active, err = a.storeSnapshot()
 		}
 		c.Post(func() {
-			a.refreshBusy.Set(false)
+			a.endOp(opRefresh, id, token)
 			if err != nil {
-				if epoch == a.selectionEpoch {
+				if a.selectedID.Peek() == id {
 					a.accountError.Set(userError(err))
 				}
 				return
 			}
-			if epoch != a.selectionEpoch {
+			if a.selectedID.Peek() != id {
 				a.refreshSelectedPointer(accounts, active)
 				return
 			}
@@ -977,18 +1102,17 @@ func (a *app) refreshAccount() {
 
 func (a *app) setDefault() {
 	acct := a.selected.Peek()
-	if acct == nil || a.defaultBusy.Peek() {
+	if acct == nil {
 		return
 	}
 	id := acct.ID
-	if a.activeID.Peek() == id {
+	if a.activeID.Peek() == id || a.opBusy(opDefault, id) {
 		return
 	}
 	c := ui.Current()
-	epoch := a.selectionEpoch
 	a.accountNotice.Set("")
 	a.accountError.Set("")
-	a.defaultBusy.Set(true)
+	token := a.beginOp(opDefault, id)
 	go func() {
 		err := a.setActiveAccount(id)
 		var accounts []store.Account
@@ -997,19 +1121,15 @@ func (a *app) setDefault() {
 			accounts, active, err = a.storeSnapshot()
 		}
 		c.Post(func() {
-			a.defaultBusy.Set(false)
+			a.endOp(opDefault, id, token)
 			if err != nil {
-				if epoch == a.selectionEpoch && a.selectedID.Peek() == id {
+				if a.selectedID.Peek() == id {
 					a.accountError.Set(userError(err))
 				}
 				return
 			}
-			if epoch != a.selectionEpoch {
+			if a.selectedID.Peek() != id {
 				a.refreshSelectedPointer(accounts, active)
-				if a.selectedID.Peek() == id {
-					a.accountNotice.Set("Active account updated.")
-					c.Announce("Active account updated.")
-				}
 				return
 			}
 			a.applyAccounts(accounts, active, id, false)
@@ -1021,11 +1141,15 @@ func (a *app) setDefault() {
 
 func (a *app) requestRemove() {
 	acct := a.selected.Peek()
-	if acct == nil || a.removeBusy.Peek() {
+	if acct == nil || a.opBusy(opRemove, acct.ID) {
 		return
 	}
 	a.accountNotice.Set("")
 	a.accountError.Set("")
+	if a.streamBusy(acct.ID) {
+		a.accountError.Set("Wait for the current stream action to finish before removing this account.")
+		return
+	}
 	if acct.Live != nil {
 		a.accountError.Set("Stop the live stream before removing this account.")
 		return
@@ -1035,8 +1159,13 @@ func (a *app) requestRemove() {
 
 func (a *app) confirmRemove() {
 	acct := a.selected.Peek()
-	if acct == nil || a.removeBusy.Peek() {
+	if acct == nil || a.opBusy(opRemove, acct.ID) {
 		a.removeOpen.Set(false)
+		return
+	}
+	if a.streamBusy(acct.ID) {
+		a.removeOpen.Set(false)
+		a.accountError.Set("Wait for the current stream action to finish before removing this account.")
 		return
 	}
 	if acct.Live != nil {
@@ -1046,11 +1175,11 @@ func (a *app) confirmRemove() {
 	}
 	a.removeOpen.Set(false)
 	id := acct.ID
+	name := accountDescriptor(*acct)
 	c := ui.Current()
-	epoch := a.selectionEpoch
 	a.accountNotice.Set("")
 	a.accountError.Set("")
-	a.removeBusy.Set(true)
+	token := a.beginOp(opRemove, id)
 	go func() {
 		err := a.svc.DeleteAccount(id, false)
 		var accounts []store.Account
@@ -1059,21 +1188,21 @@ func (a *app) confirmRemove() {
 			accounts, active, err = a.storeSnapshot()
 		}
 		c.Post(func() {
-			a.removeBusy.Set(false)
+			a.endOp(opRemove, id, token)
 			if err != nil {
-				if epoch == a.selectionEpoch {
+				if a.selectedID.Peek() == id {
 					a.accountError.Set(userError(err))
 				}
 				return
 			}
 			delete(a.restoredLive, id)
-			if epoch != a.selectionEpoch {
+			if a.selectedID.Peek() != id {
 				a.applyAccounts(accounts, active, a.selectedID.Peek(), false)
-				c.Toast("Account removed.")
+				c.Toast("Account removed: " + name + ".")
 				return
 			}
 			a.applyAccounts(accounts, active, "", true)
-			c.Toast("Account removed.")
+			c.Toast("Account removed: " + name + ".")
 		})
 	}()
 }
@@ -1151,14 +1280,17 @@ func (a *app) searchNoticeError(msg string) {
 
 func (a *app) saveConfig() {
 	acct := a.selected.Peek()
-	if acct == nil || a.configBusy.Peek() {
+	if acct == nil {
+		return
+	}
+	id := acct.ID
+	if a.opBusy(opSave, id) {
 		return
 	}
 	if !a.hasToken.Peek() {
 		a.configError.Set("Add a token for this account to save defaults.")
 		return
 	}
-	id := acct.ID
 	title := strings.TrimSpace(a.title.Peek())
 	category := strings.TrimSpace(a.category.Peek())
 	categoryID := strings.TrimSpace(a.categoryID.Peek())
@@ -1167,11 +1299,10 @@ func (a *app) saveConfig() {
 		audience = "1"
 	}
 	c := ui.Current()
-	epoch := a.selectionEpoch
 	a.configError.Set("")
-	a.configBusy.Set(true)
+	token := a.beginOp(opSave, id)
 	go func() {
-		updated, err := a.svc.Store.UpdateAccount(id, func(acct *store.Account) error {
+		updated, err := a.updateAccount(id, func(acct *store.Account) error {
 			acct.Defaults.Title = title
 			acct.Defaults.Category = category
 			acct.Defaults.CategoryID = categoryID
@@ -1184,14 +1315,14 @@ func (a *app) saveConfig() {
 			accounts, active, err = a.storeSnapshot()
 		}
 		c.Post(func() {
-			a.configBusy.Set(false)
+			a.endOp(opSave, id, token)
 			if err != nil {
-				if epoch == a.selectionEpoch {
+				if a.selectedID.Peek() == id {
 					a.configError.Set(userError(err))
 				}
 				return
 			}
-			if epoch != a.selectionEpoch {
+			if a.selectedID.Peek() != id {
 				a.refreshSelectedPointer(accounts, active)
 				return
 			}
@@ -1204,26 +1335,29 @@ func (a *app) saveConfig() {
 
 func (a *app) canGoLive() bool {
 	acct := a.selected.Get()
-	if acct == nil || !a.hasToken.Get() || a.previewBusy.Get() || a.liveBusy.Get() || a.stopBusy.Get() || acct.Live != nil {
+	if acct == nil || !a.hasToken.Get() || acct.Live != nil || !accountCanGoLive(acct) {
 		return false
 	}
-	return accountCanGoLive(acct)
+	return !a.streamBusyView(acct.ID)
 }
 
 func (a *app) canEndLive() bool {
 	acct := a.selected.Get()
-	if acct == nil || acct.Live == nil || a.previewBusy.Get() || a.liveBusy.Get() || a.stopBusy.Get() {
+	if acct == nil || acct.Live == nil {
 		return false
 	}
-	return true
+	return !a.streamBusyView(acct.ID)
 }
 
 func (a *app) goLive() {
 	acct := a.selected.Peek()
-	if acct == nil || !a.canGoLive() {
+	if acct == nil {
 		return
 	}
 	id := acct.ID
+	if !a.hasToken.Peek() || acct.Live != nil || !accountCanGoLive(acct) || a.streamBusy(id) {
+		return
+	}
 	req := core.StartRequest{
 		Title:      strings.TrimSpace(a.title.Peek()),
 		Category:   strings.TrimSpace(a.category.Peek()),
@@ -1232,11 +1366,11 @@ func (a *app) goLive() {
 		MatureSet:  true,
 	}
 	c := ui.Current()
-	epoch := a.selectionEpoch
 	a.accountNotice.Set("")
 	a.streamNotice.Set("")
 	a.streamError.Set("")
-	a.previewBusy.Set(true)
+	a.streamWarning.Set("")
+	token := a.beginOp(opPreview, id)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
@@ -1247,20 +1381,20 @@ func (a *app) goLive() {
 			accounts, active, err = a.storeSnapshot()
 		}
 		c.Post(func() {
-			a.previewBusy.Set(false)
+			a.endOp(opPreview, id, token)
 			if err != nil {
-				if epoch == a.selectionEpoch || a.selectedID.Peek() == id {
+				if a.selectedID.Peek() == id {
 					a.streamError.Set(userError(err))
 				}
 				return
 			}
 			if plan == nil {
-				if epoch == a.selectionEpoch {
+				if a.selectedID.Peek() == id {
 					a.streamError.Set("Preview did not return a plan.")
 				}
 				return
 			}
-			if epoch != a.selectionEpoch {
+			if a.selectedID.Peek() != id {
 				a.refreshSelectedPointer(accounts, active)
 				return
 			}
@@ -1300,7 +1434,7 @@ func (a *app) goLive() {
 }
 
 func (a *app) cancelReview() {
-	if a.liveBusy.Peek() {
+	if a.reviewStartBusy() {
 		return
 	}
 	a.reviewOpen.Set(false)
@@ -1310,19 +1444,20 @@ func (a *app) cancelReview() {
 
 func (a *app) confirmGoLive() {
 	rv := a.review.Peek()
-	if rv == nil || a.liveBusy.Peek() {
-		return
-	}
-	if a.selectedID.Peek() != rv.AccountID {
+	if rv == nil {
 		return
 	}
 	id := rv.AccountID
+	if a.selectedID.Peek() != id || a.streamBusy(id) {
+		return
+	}
 	req := rv.Req
 	c := ui.Current()
-	epoch := a.selectionEpoch
 	a.reviewError.Set("")
 	a.streamError.Set("")
-	a.liveBusy.Set(true)
+	a.streamWarning.Set("")
+	token := a.beginOp(opStart, id)
+	c.Announce(statusStarting)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
@@ -1333,12 +1468,13 @@ func (a *app) confirmGoLive() {
 			accounts, active, err = a.storeSnapshot()
 		}
 		c.Post(func() {
-			a.liveBusy.Set(false)
+			a.endOp(opStart, id, token)
 			if err != nil {
 				msg := userError(err)
-				if a.reviewOpen.Peek() {
+				if cur := a.review.Peek(); a.reviewOpen.Peek() && cur != nil && cur.AccountID == id {
 					a.reviewError.Set(msg)
-				} else if a.selectedID.Peek() == id {
+				}
+				if a.selectedID.Peek() == id {
 					a.streamError.Set(msg)
 				}
 				return
@@ -1351,46 +1487,45 @@ func (a *app) confirmGoLive() {
 			if outcome != nil && outcome.AlreadyLive {
 				notice = "Stream is already live."
 			}
-			if epoch != a.selectionEpoch {
+			if a.selectedID.Peek() != id {
 				a.refreshSelectedPointer(accounts, active)
-				if a.reconcileStreamFields(accounts, id) {
-					a.streamError.Set("")
-					a.streamNotice.Set(notice)
-					c.Announce("You are live.")
-				}
 				return
 			}
 			a.applyAccounts(accounts, active, id, false)
 			a.reconcileStreamFields(accounts, id)
+			a.streamWarning.Set("")
 			a.streamError.Set("")
 			a.streamNotice.Set(notice)
 			c.Announce("You are live.")
+			c.Announce(statusLive)
 		})
 	}()
 }
 
 func (a *app) requestEndLive() {
 	acct := a.selected.Peek()
-	if acct == nil || acct.Live == nil || a.stopBusy.Peek() || a.liveBusy.Peek() || a.previewBusy.Peek() {
+	if acct == nil || acct.Live == nil || a.streamBusy(acct.ID) {
 		return
 	}
 	a.streamNotice.Set("")
 	a.streamError.Set("")
+	a.streamWarning.Set("")
 	a.endOpen.Set(true)
 }
 
 func (a *app) confirmEndLive() {
 	acct := a.selected.Peek()
 	a.endOpen.Set(false)
-	if acct == nil || acct.Live == nil || a.stopBusy.Peek() || a.liveBusy.Peek() || a.previewBusy.Peek() {
+	if acct == nil || acct.Live == nil || a.streamBusy(acct.ID) {
 		return
 	}
 	id := acct.ID
 	c := ui.Current()
-	epoch := a.selectionEpoch
 	a.streamNotice.Set("")
 	a.streamError.Set("")
-	a.stopBusy.Set(true)
+	a.streamWarning.Set("")
+	token := a.beginOp(opStop, id)
+	c.Announce(statusEnding)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 		defer cancel()
@@ -1401,9 +1536,9 @@ func (a *app) confirmEndLive() {
 			accounts, active, err = a.storeSnapshot()
 		}
 		c.Post(func() {
-			a.stopBusy.Set(false)
+			a.endOp(opStop, id, token)
 			if err != nil {
-				if epoch == a.selectionEpoch || a.selectedID.Peek() == id {
+				if a.selectedID.Peek() == id {
 					a.streamError.Set(userError(err))
 				}
 				return
@@ -1413,17 +1548,13 @@ func (a *app) confirmEndLive() {
 				notice = "Stream was already stopped."
 			}
 			delete(a.restoredLive, id)
-			if epoch != a.selectionEpoch {
+			if a.selectedID.Peek() != id {
 				a.refreshSelectedPointer(accounts, active)
-				if a.reconcileStreamFields(accounts, id) {
-					a.streamError.Set("")
-					a.streamNotice.Set(notice)
-					c.Toast("LIVE ended.")
-				}
 				return
 			}
 			a.applyAccounts(accounts, active, id, false)
 			a.reconcileStreamFields(accounts, id)
+			a.streamWarning.Set("")
 			a.streamError.Set("")
 			a.streamNotice.Set(notice)
 			c.Toast("LIVE ended.")
@@ -1437,6 +1568,7 @@ func (a *app) copyURL() {
 		return
 	}
 	c := ui.Current()
+	a.streamWarning.Set("")
 	c.Clipboard().SetText(url)
 	c.Toast("Stream URL copied.")
 }
@@ -1449,9 +1581,12 @@ func (a *app) copyKey() {
 	c := ui.Current()
 	if err := copyConcealed(key); err != nil {
 		c.Clipboard().SetText(key)
-		c.Toast("Stream key copied (concealed clipboard unavailable).")
+		msg := "Stream key copied (concealed clipboard unavailable)."
+		a.streamWarning.Set(msg)
+		c.Announce(msg)
 		return
 	}
+	a.streamWarning.Set("")
 	c.Toast("Stream key copied (concealed).")
 }
 
