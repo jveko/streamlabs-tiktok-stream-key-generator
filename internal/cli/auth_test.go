@@ -464,6 +464,7 @@ func fireCallback(port int, path string) {
 
 func TestAuthHelperSuccess(t *testing.T) {
 	e := newTestEnv(t)
+	e.now = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	port, err := auth.FreePort()
 	if err != nil {
 		t.Fatal(err)
@@ -521,6 +522,7 @@ func TestAuthHelperSuccess(t *testing.T) {
 
 func TestAuthHelperFailedExchange(t *testing.T) {
 	e := newTestEnv(t)
+	e.now = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	port, _ := auth.FreePort()
 	state := "helperstate2"
 	if err := e.st.SavePendingLogin(&store.PendingLogin{
@@ -840,6 +842,7 @@ func TestAuthLogoutSingleForce(t *testing.T) {
 
 func TestAuthHelperCancelledByInterrupt(t *testing.T) {
 	e := newTestEnv(t)
+	e.now = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	port, err := auth.FreePort()
 	if err != nil {
 		t.Fatal(err)

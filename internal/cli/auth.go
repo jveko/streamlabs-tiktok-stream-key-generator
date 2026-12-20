@@ -418,7 +418,11 @@ func (r *runCtx) cmdAuthHelper(args []string) cmdResult {
 	}
 	defer cb.Close()
 
-	waitCtx, cancel := context.WithDeadline(r.ctx, expires)
+	remaining := expires.Sub(r.dep.Now())
+	if remaining <= 0 {
+		return failPending(apperr.New(apperr.CodeTimeout, "login expired"))
+	}
+	waitCtx, cancel := context.WithTimeout(r.ctx, remaining)
 	defer cancel()
 	code, err := cb.Wait(waitCtx)
 	if err != nil {
