@@ -34,10 +34,11 @@ stored one plaintext token in a local `config.json`. This Go rewrite keeps the
 desktop workflow and adds automation and account management:
 
 - **Native desktop GUI** built with [MyGo](https://github.com/egoist/mygo) — pure
-  Go UI, no webview or frontend toolchain. Accounts sidebar, masked token
-  entry, Load from PC, Login from Web, eligibility, category suggestions,
-  mature toggle, Go Live / End Live, copy URL/key (key clipboard marked
-  concealed), Save Config, Help, Live Monitor, and update check.
+  Go UI, no webview or frontend toolchain. Operations-console workspace with
+  first-run onboarding, keyboard-accessible accounts sidebar, browser/desktop/
+  token sign-in flows, eligibility chips, category search, preflight LIVE
+  review, LIVE band with elapsed timer and masked stream key, confirmation
+  dialogs, Help, Live Monitor, and update check.
 - **Full CLI (`sltk`)** covering every use case, with `--json` output, stable
   exit codes, non-interactive operation, and shell completions.
 - **Multiple accounts** — one credential per TikTok/Streamlabs account,
@@ -63,7 +64,7 @@ desktop workflow and adds automation and account management:
 |---|---|
 | Streamlabs account with TikTok LIVE access | Request access through [TikTok LIVE access](https://tiktok.com/falcon/live_g/live_access_pc_apply/result/index.html?id=GL6399433079641606942&lang=en-US). Less than 1k followers can still apply. |
 | TikTok account | Linked to your Streamlabs account. |
-| Streamlabs Desktop (optional) | Needed only for **Load from PC** / `auth import-local`. Log in with TikTok in Streamlabs Desktop first. |
+| Streamlabs Desktop (optional) | Needed only for **Import from Streamlabs Desktop** / `auth import-local`. Log in with TikTok in Streamlabs Desktop first. |
 | Go 1.27.5 | Pinned in `mise.toml`; run commands with `mise exec -- ...`. MyGo v1.0.0-beta.14 is managed through the Go tool directive in `go.mod`. |
 | Desktop OS | macOS, Linux, or Windows. The native GUI needs GTK4 and Vulkan on Linux (check with `mise exec -- go tool mygo doctor`); no WebKit is required. |
 
@@ -120,18 +121,30 @@ Or launch the GUI (`mise exec -- go tool mygo dev`, or the built app) and use
 
 ### GUI workflow
 
-1. **Add an account**
-   - Paste a Streamlabs API token → **Add Token**
-   - **Load from PC** scans Streamlabs Desktop's LevelDB storage for tokens
-   - **Login from Web** runs the PKCE browser login; if the browser does not
-     open, the login URL is shown inline and **Cancel Login** stops the wait.
-2. **Check eligibility** — Account Info shows username, application status, and
-   whether the account can go live; **Refresh** updates it.
+1. **Connect your first account** — the onboarding card offers three ranked
+   methods:
+   - **Sign in with browser** (recommended) — PKCE browser sign-in; while
+     waiting, the login URL is shown with **Copy Login Link**, **Open Login
+     Link**, and **Cancel Login**.
+   - **Import from Streamlabs Desktop** — scans the Streamlabs Desktop login
+     saved on this computer.
+   - **Advanced: paste a token** — reveals **Access Token** and **Account
+     Label** fields plus **Add Token**.
+   Later accounts are added from **Add Account** in the sidebar dialog.
+2. **Manage accounts** — the sidebar lists accounts with LIVE/Active/
+   eligibility chips and is keyboard-operable. The account band shows
+   `@username`, eligibility (`Eligible` / `Not eligible` / `Not checked`), and
+   actions **Refresh**, **Make Active**, and **Remove** (confirmed in a dialog;
+   live accounts must be stopped first).
 3. **Set stream details** — enter the stream title, search/select a category,
-   toggle mature content, click **Save Config**.
-4. **Go Live** — get the RTMP URL and stream key, then copy them into OBS.
-5. **End Live** to close the room. Multiple accounts can each have their own
-   live session; switch accounts in the sidebar.
+   toggle mature content, click **Save Defaults**.
+4. **Go Live** — opens a **Review your LIVE** preflight dialog; confirming with
+   **Go Live Now** creates the room and shows the LIVE band with elapsed timer,
+   **Open Live Monitor**, and the stream URL plus a masked stream key
+   (**Show**/**Hide**, **Copy URL**, **Copy Key** with concealed clipboard).
+5. **End Live** — confirms with **Keep Streaming** as the safe default, then
+   ends the room and clears the credentials. Multiple accounts can each have
+   their own live session; switch accounts in the sidebar.
 
 ### CLI examples
 
@@ -384,7 +397,9 @@ mise exec -- go run github.com/egoist/mygo/plugins/automation/cmd/mygo-automatio
 
 ```
 main.go                 CLI/GUI dispatch; no args opens the GUI
-app.go                  Native MyGo multi-account UI
+app.go                  GUI model, handlers, and state signals
+gui_view.go             Operations Console native layout and dialogs
+gui_theme.go            Theme installer and measured semantic color tokens
 cmd/sltk/main.go        CLI-only console entrypoint (Windows-safe)
 internal/
   apperr/               Stable error codes, structured errors, warnings
@@ -401,10 +416,10 @@ docs/
   superpowers/          Approved design and implementation plan
 ```
 
-Core packages are pure Go and do not import MyGo UI; only `app.go` and
-`main.go` use the `ui` package. CLI and GUI call the same `internal/core`
-service layer. No third-party dependencies beyond MyGo and its existing
-transitive modules are required.
+Core packages are pure Go and do not import MyGo UI; only `app.go`,
+`gui_view.go`, `gui_theme.go`, and `main.go` use the `ui` package. CLI and GUI
+call the same `internal/core` service layer. No third-party dependencies beyond
+MyGo and its existing transitive modules are required.
 
 ## Development & Testing
 

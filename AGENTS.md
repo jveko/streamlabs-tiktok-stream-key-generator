@@ -10,8 +10,9 @@ module `github.com/jveko/streamlabs-tiktok-stream-key-generator`, Go 1.27.5 via
 
 Layout:
 
-- `main.go`, `app.go` — root entrypoint and native MyGo GUI (only `app.go`/
-  `main.go` import `github.com/egoist/mygo/ui`).
+- `main.go`, `app.go`, `gui_view.go`, `gui_theme.go` — root entrypoint, GUI
+  model/handlers, Operations Console layout, and theme tokens (only these plus
+  `main.go` import `github.com/egoist/mygo/ui` and `style`).
 - `cmd/sltk/main.go` — CLI-only console entrypoint (needed on Windows because
   `mygo build` links the GUI subsystem).
 - `internal/apperr` — stable error codes and structured errors.
@@ -27,6 +28,9 @@ Layout:
 
 Design and plan: `docs/superpowers/specs/2026-12-20-streamlabs-tiktok-go-design.md`
 and `docs/superpowers/plans/2026-12-20-streamlabs-tiktok-go-implementation.md`.
+GUI redesign: `docs/superpowers/specs/2026-12-20-gui-redesign-design.md`,
+`docs/superpowers/plans/2026-12-20-gui-redesign-implementation.md`, and
+`docs/superpowers/notes/2026-12-20-mygo-ui-api-cookbook.md`.
 
 ## Running and checks
 
