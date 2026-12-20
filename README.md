@@ -65,25 +65,24 @@ desktop workflow and adds automation and account management:
 | Streamlabs account with TikTok LIVE access | Request access through [TikTok LIVE access](https://tiktok.com/falcon/live_g/live_access_pc_apply/result/index.html?id=GL6399433079641606942&lang=en-US). Less than 1k followers can still apply. |
 | TikTok account | Linked to your Streamlabs account. |
 | Streamlabs Desktop (optional) | Needed only for **Import from Streamlabs Desktop** / `auth import-local`. Log in with TikTok in Streamlabs Desktop first. |
-| Go 1.27.5 | Pinned in `mise.toml`; run commands with `mise exec -- ...`. MyGo v1.0.0-beta.14 is managed through the Go tool directive in `go.mod`. |
-| Desktop OS | macOS, Linux, or Windows. The native GUI needs GTK4 and Vulkan on Linux (check with `mise exec -- go tool mygo doctor`); no WebKit is required. |
+| Go 1.27.5 or newer | `go.mod` pins Go 1.27.5 and declares the MyGo CLI as a Go `tool`, so `go tool mygo ...` works without installing MyGo globally. |
+| Desktop OS | macOS, Linux, or Windows. The native GUI needs GTK4 and Vulkan on Linux (check with `go tool mygo doctor`); no WebKit is required. |
 
 ## Installation & Building
 
 ```sh
 git clone https://github.com/jveko/streamlabs-tiktok-stream-key-generator.git
 cd streamlabs-tiktok-stream-key-generator
-mise install
 ```
 
 ### Desktop GUI
 
 ```sh
 # Development build with live reload
-mise exec -- go tool mygo dev
+go tool mygo dev
 
 # Production build (app bundle/packages for the current OS)
-mise exec -- go tool mygo build
+go tool mygo build
 ```
 
 `mygo build` emits platform packages under `build/<os>-<arch>/` (on Linux:
@@ -94,10 +93,10 @@ MyGo development inspector or automation plugin.
 
 ```sh
 # Console binary (required on Windows; see note below)
-mise exec -- go build -o sltk ./cmd/sltk
+go build -o sltk ./cmd/sltk
 
 # Or run without installing
-mise exec -- go run ./cmd/sltk version --json
+go run ./cmd/sltk version --json
 ```
 
 On **macOS and Linux**, the desktop binary also behaves as the CLI: pass a
@@ -114,7 +113,7 @@ sltk auth login --no-browser     # otherwise: prints a StreamLabs login URL to s
 sltk accounts check --json       # validate token, username, eligibility
 ```
 
-Or launch the GUI (`mise exec -- go tool mygo dev`, or the built app) and follow
+Or launch the GUI (`go tool mygo dev`, or the built app) and follow
 the **Connect your first account** onboarding card. Once an account exists, use
 **Add Account** in the sidebar to add more.
 
@@ -388,10 +387,10 @@ The repository includes `automation_e2e.go` (build tag `e2e`) linking MyGo's
 automation plugin. It is excluded from release builds:
 
 ```sh
-mise exec -- go build -tags e2e -o /tmp/sltk-gui .
+go build -tags e2e -o /tmp/sltk-gui .
 MYGO_AUTOMATION=/tmp/sltk.sock /tmp/sltk-gui &
-mise exec -- go run github.com/egoist/mygo/plugins/automation/cmd/mygo-automation open --socket /tmp/sltk.sock
-mise exec -- go run github.com/egoist/mygo/plugins/automation/cmd/mygo-automation snapshot -i
+go run github.com/egoist/mygo/plugins/automation/cmd/mygo-automation open --socket /tmp/sltk.sock
+go run github.com/egoist/mygo/plugins/automation/cmd/mygo-automation snapshot -i
 ```
 
 ## Architecture
@@ -426,14 +425,14 @@ MyGo and its existing transitive modules are required.
 
 ```sh
 gofmt -l .
-mise exec -- go vet ./...
-mise exec -- go tool mygo vet .          # Go vet + native UI rules
-mise exec -- go test -count=1 ./...
-mise exec -- go test -race -count=1 . ./internal/auth/... ./internal/store/... ./internal/core/... ./internal/cli/...
-CGO_ENABLED=0 mise exec -- go test -count=1 ./...
-GOOS=windows mise exec -- go build ./cmd/sltk
-mise exec -- go build ./...
-mise exec -- go tool mygo build
+go vet ./...
+go tool mygo vet .          # Go vet + native UI rules
+go test -count=1 ./...
+go test -race -count=1 . ./internal/auth/... ./internal/store/... ./internal/core/... ./internal/cli/...
+CGO_ENABLED=0 go test -count=1 ./...
+GOOS=windows go build ./cmd/sltk
+go build ./...
+go tool mygo build
 ```
 
 Tests are deterministic and offline: Streamlabs API calls are injected via
@@ -482,7 +481,7 @@ preserved until verified against live responses:
 | `state_conflict` (exit 6) | Multiple accounts exist without a selection, or a live account is being removed. Use `--account` / `accounts use`, or stop the stream first (`--force` to override). |
 | `category not found` (exit 7) | Use one of the returned suggestions or pass `--category-id`. |
 | Stream already live / stale state | `sltk stream status --json`, then `sltk stream stop` or `sltk stream stop --all-stale`. |
-| GUI will not start on Linux | Check `mise exec -- go tool mygo doctor` (GTK4 + Vulkan required); run with `GALLIUM_DRIVER=llvmpipe` or a working Vulkan driver if needed. |
+| GUI will not start on Linux | Check `go tool mygo doctor` (GTK4 + Vulkan required); run with `GALLIUM_DRIVER=llvmpipe` or a working Vulkan driver if needed. |
 | Windows CLI prints nothing | Use the `./cmd/sltk` console binary, not the MyGo-built GUI executable. |
 
 ## Contributing
