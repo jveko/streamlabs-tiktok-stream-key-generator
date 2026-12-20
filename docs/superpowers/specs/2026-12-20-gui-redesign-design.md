@@ -217,7 +217,7 @@ be canceled while the dialog is open.
 - **Surfaces**: canvas Background; sidebar Surface + right border; cards
   Surface + 1px Border + radius 10, no heavy shadows; status bar subtle border.
 - **Semantic colors**: define in `gui_theme.go` (light/dark pairs via
-  `s.LightDark`): success `#15803d`/`#4ade80` on `#e7f6ec`/`#12301e`; warning
+  `s.LightDark`): success `#166534`/`#4ade80` on `#e7f6ec`/`#12301e`; warning
   `#92400e`/`#fbbf24` on `#fdf1e3`/`#3a2a0c`; danger `#b91c1c`/`#f87171` on
   `#fdeaea`/`#3b1414`; info `#1d4ed8`/`#93c5fd` on `#e8f0fe`/`#15233f`;
   LIVE solid `#b91c1c` with white text; secondary text `#52525b`/`#a1a1aa`.

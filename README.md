@@ -114,8 +114,9 @@ sltk auth login --no-browser     # otherwise: prints a StreamLabs login URL to s
 sltk accounts check --json       # validate token, username, eligibility
 ```
 
-Or launch the GUI (`mise exec -- go tool mygo dev`, or the built app) and use
-**Add Account**.
+Or launch the GUI (`mise exec -- go tool mygo dev`, or the built app) and follow
+the **Connect your first account** onboarding card. Once an account exists, use
+**Add Account** in the sidebar to add more.
 
 ## Quick Start
 
