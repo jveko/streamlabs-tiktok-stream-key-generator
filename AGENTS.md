@@ -8,6 +8,9 @@ Native Go/MyGo rewrite of the StreamLabs TikTok Stream Key Generator. Single
 module `github.com/jveko/streamlabs-tiktok-stream-key-generator`, Go 1.27.5 via
 `mise`, MyGo v1.0.0-beta.14.
 
+Public docs (`README.md`) must use plain `go` commands and keep `mise` out of
+user-facing instructions. `mise.toml` is our local workflow only.
+
 Layout:
 
 - `main.go`, `app.go`, `gui_view.go`, `gui_theme.go` — root entrypoint, GUI
@@ -32,7 +35,24 @@ GUI redesign: `docs/superpowers/specs/2026-12-20-gui-redesign-design.md`,
 `docs/superpowers/plans/2026-12-20-gui-redesign-implementation.md`, and
 `docs/superpowers/notes/2026-12-20-mygo-ui-api-cookbook.md`.
 
+## Install and verify (`sltk`)
+
+```sh
+go install github.com/jveko/streamlabs-tiktok-stream-key-generator/cmd/sltk@latest
+sltk version --json
+sltk help --json
+sltk skill
+```
+
+The canonical CLI contract is README §For AI Agents, `sltk help --json`, and
+`sltk skill` (generated from `internal/cli/help.go`). Do not copy flag/exit-code
+tables here; changing commands, flags, or exit codes requires updating
+`internal/cli/help.go` in the same change.
+
 ## Running and checks
+
+Local maintainer workflow uses `mise exec --`; CI and public README use plain
+`go` commands.
 
 ```sh
 mise exec -- go tool mygo dev        # GUI with live reload

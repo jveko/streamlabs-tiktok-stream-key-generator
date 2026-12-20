@@ -9,7 +9,7 @@
 ![License](https://img.shields.io/badge/License-GPL--3.0-blue)
 ![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 
-[Overview](#overview) · [Screenshot](#screenshot) · [Requirements](#requirements) · [Build](#installation--building) · [CLI](#cli-reference) · [Security](#configuration-data--security) · [Credits](#credits--attribution) · [License](#license)
+[Overview](#overview) · [Requirements](#requirements) · [Install](#installation) · [Quick Start](#quick-start) · [For AI Agents](#for-ai-agents) · [CLI](#cli-reference) · [Security](#configuration-data--security) · [Credits](#credits--attribution) · [License](#license)
 
 </div>
 
@@ -20,6 +20,8 @@
 > by **[Loukious](https://github.com/Loukious)**. The Streamlabs v5 API flow,
 > token discovery approach, and compatibility quirks come from that project.
 > See [Credits & Attribution](#credits--attribution).
+>
+> **Using an AI agent?** Jump to [For AI Agents](#for-ai-agents) — install `sltk`, run `sltk skill`, and use a temporary config directory for testing.
 
 ---
 
@@ -65,45 +67,71 @@ desktop workflow and adds automation and account management:
 | Streamlabs account with TikTok LIVE access | Request access through [TikTok LIVE access](https://tiktok.com/falcon/live_g/live_access_pc_apply/result/index.html?id=GL6399433079641606942&lang=en-US). Less than 1k followers can still apply. |
 | TikTok account | Linked to your Streamlabs account. |
 | Streamlabs Desktop (optional) | Needed only for **Import from Streamlabs Desktop** / `auth import-local`. Log in with TikTok in Streamlabs Desktop first. |
-| Go 1.27.5 or newer | `go.mod` pins Go 1.27.5 and declares the MyGo CLI as a Go `tool`, so `go tool mygo ...` works without installing MyGo globally. |
-| Desktop OS | macOS, Linux, or Windows. The native GUI needs GTK4 and Vulkan on Linux (check with `go tool mygo doctor`); no WebKit is required. |
+| Go 1.27.5 or newer (source builds & CLI) | `go.mod` pins Go 1.27.5 and declares the MyGo CLI as a Go `tool`, so `go tool mygo ...` works without installing MyGo globally. Not needed for prebuilt desktop packages. |
+| Desktop OS | macOS, Linux, or Windows. The native GUI needs GTK 4.14 and Vulkan on Linux (check with `go tool mygo doctor`); no WebKit is required. |
 
-## Installation & Building
+## Installation
+
+Prebuilt desktop packages and CLI archives are attached to [GitHub Releases](https://github.com/jveko/streamlabs-tiktok-stream-key-generator/releases) when a release is tagged. Until the first tagged release is published, build the desktop app from source or install the CLI with `go install`.
+
+### Desktop app (prebuilt releases)
+
+Download the asset for your platform from [Releases](https://github.com/jveko/streamlabs-tiktok-stream-key-generator/releases):
+
+| Platform | Asset | Install |
+|---|---|---|
+| macOS | `.dmg` | Open the disk image and drag the app to Applications. |
+| Windows | `*-setup-*-amd64.exe` | Run the installer. |
+| Debian / Ubuntu | `*_amd64.deb` | `sudo apt install ./<file>.deb` |
+| Fedora / RHEL | `*.x86_64.rpm` | `sudo dnf install ./<file>.rpm` |
+| Any Linux | `*-linux-amd64.tar.gz` | Extract, then `sh install.sh` (installs under `~/.local`). |
+
+Linux packages need GTK 4.14 and a Vulkan driver; MyGo falls back to CPU rendering on systems without a GPU. Release builds from this repository are currently unsigned: on macOS use **System Settings → Privacy & Security → Open Anyway** on first launch, and on Windows choose **More info → Run anyway** only for files downloaded from this repository's Releases page. Verify downloads against `SHA256SUMS` on the release page.
+
+### CLI (`sltk`)
+
+With Go 1.27.5 or newer:
+
+```sh
+go install github.com/jveko/streamlabs-tiktok-stream-key-generator/cmd/sltk@latest
+```
+
+Pin a release for reproducible installs once tagged (`@v0.1.0`). `go install` writes to `$(go env GOBIN)` or `$(go env GOPATH)/bin`; add that directory to `PATH` if needed (`%USERPROFILE%\go\bin` on Windows). Prebuilt `sltk-<version>-<os>-<arch>` archives are also attached to releases; verify them against `SHA256SUMS`.
+
+On Windows, use the console `sltk.exe` from the CLI archive or the `./cmd/sltk` build, not the GUI executable — the GUI executable is linked for the Windows GUI subsystem and produces no stdout/stderr.
+
+### Build from source
+
+Install Go 1.27.5 or newer. On Linux, install GTK 4.14 and Vulkan runtime libraries (`go tool mygo doctor` verifies them).
 
 ```sh
 git clone https://github.com/jveko/streamlabs-tiktok-stream-key-generator.git
 cd streamlabs-tiktok-stream-key-generator
+
+go tool mygo build            # desktop app + packages in build/<os>-<arch>/
+go build -o sltk ./cmd/sltk   # console CLI (required on Windows)
+./sltk version --json
 ```
 
-### Desktop GUI
+Use `go tool mygo dev` for development with live reload. `mygo build` emits platform packages under `build/<os>-<arch>/` (on Linux: binary, `.deb`, `.rpm`, and `.tar.gz`). Release builds do not include the MyGo development inspector or automation plugin.
+
+On macOS and Linux the desktop binary also behaves as the CLI: pass a subcommand or run with no arguments to open the GUI. On Windows, `mygo build` produces a GUI-subsystem executable, so use the separate console binary built from `./cmd/sltk` for CLI commands (`gui` exits 11 there).
+
+### Verify the installation
 
 ```sh
-# Development build with live reload
-go tool mygo dev
-
-# Production build (app bundle/packages for the current OS)
-go tool mygo build
+sltk version --json
+sltk doctor --json
 ```
 
-`mygo build` emits platform packages under `build/<os>-<arch>/` (on Linux:
-binary, `.deb`, `.rpm`, and `.tar.gz`). Release builds do not include the
-MyGo development inspector or automation plugin.
+### Update and uninstall
 
-### CLI (`sltk`)
+Install the newer release or package to update. `sltk update check --json` only reports whether a newer GitHub release exists; it does not self-update.
 
-```sh
-# Console binary (required on Windows; see note below)
-go build -o sltk ./cmd/sltk
-
-# Or run without installing
-go run ./cmd/sltk version --json
-```
-
-On **macOS and Linux**, the desktop binary also behaves as the CLI: pass a
-subcommand (`sltk <command>`) or run with no arguments to open the GUI. On
-**Windows**, `mygo build` produces a GUI-subsystem executable without console
-stdout/stderr, so use the separate console binary built from `./cmd/sltk` for
-CLI commands (`gui` exits 11 there).
+- **macOS:** move the app to the Trash.
+- **Linux tarball install:** `sh install.sh --uninstall` keeps configuration; package manager installs uninstall with the package manager.
+- **Windows:** uninstall from Settings → Apps.
+- Remove the user config directory (see [Configuration, Data & Security](#configuration-data--security)) separately if you want to delete accounts and settings.
 
 ### First run
 
@@ -367,19 +395,30 @@ current working directory (or config dir) with a token and fields
 renamed `config.json.imported`. Migration failures are reported as a warning
 without blocking the command.
 
-## Agent & Automation Support
+## For AI Agents
 
-- `sltk help --json` — full command tree, flags, defaults, exit codes, env vars,
-  and examples.
-- `sltk schema` — JSON Schema for the output envelope.
-- `sltk skill` — markdown guide for AI agents (`AGENTS.md` in the repo covers
-  contribution conventions and UI rules).
-- `--json` / `--ndjson` — stable machine contract; errors remain valid JSON
-  with `ok:false`.
-- `--yes`, `--dry-run`, `--no-input`-style behavior (non-TTY never prompts),
-  idempotent start/stop, timeouts, and signal cancellation (exit 130).
-- Detached login + polling (`--detach` / `--wait --login-id`) fits agent
-  workflows where the browser is on another machine.
+Install and verify the CLI without sudo or touching a real user's config:
+
+```sh
+go install github.com/jveko/streamlabs-tiktok-stream-key-generator/cmd/sltk@latest
+
+sltk version --json                      # verify binary identity
+sltk help --json                         # command tree, flags, exit codes, env
+sltk skill                               # complete markdown agent guide
+export SLOBS_TIKTOK_CONFIG_DIR="$(mktemp -d)"  # or pass --config-dir <dir>
+sltk doctor --json
+sltk auth status --json                  # exit 3 = no usable account
+sltk stream start --dry-run --json       # preview without going live
+```
+
+- **Machine contract:** stdout carries exactly one JSON envelope (`schemaVersion`, `command`, `ok`, `data`, `warnings`, `error`); diagnostics, prompts, and login URLs go to stderr. Use `--json` or `--ndjson`; errors remain valid JSON with `ok:false`. `sltk schema` prints the envelope JSON Schema; `sltk help --json` exposes the full command tree.
+- **No prompts:** non-TTY runs never prompt. Mutations require `--yes`; use `--dry-run` to preview. Stream stop is idempotent; exit codes are stable (`0` success, `2` usage, `3` auth, `4` eligibility, `5` network, `6` conflict, `7` not found, `8` confirmation, `9` pending login, `10` timeout, `11` unsupported, `130` interrupted).
+- **Secrets:** never pass tokens or stream keys in argv, logs, or output. Use `sltk auth add --token-file -` (token on stdin), `--key-file PATH` (0600 file), or `--redact`. Never read or modify the config/token files directly.
+- **Headless auth:** `sltk auth login --no-browser --json` prints the login URL to stderr; for remote or browser-elsewhere flows use `sltk auth login --detach --json` (exit 9), then `sltk auth login --wait --login-id <id> --json`. `sltk auth login --manual --code <code> --json` completes a manual PKCE exchange.
+- **Isolation & permissions:** no root or sudo; writes go only to the `0700` config directory/keyring. Prefer `--config-dir` or `SLOBS_TIKTOK_CONFIG_DIR` for throwaway runs. On Windows use the console `sltk.exe`, not the GUI executable.
+- **GUI vs CLI:** `sltk gui` requires a desktop session (GTK 4.14 + Vulkan on Linux) and exits `11` when headless; the CLI is the agent path.
+- **Offline-safe:** `version`, `help`, `schema`, `skill`, `config`, and `accounts list` require no network; `doctor` may probe the API/browser.
+- `AGENTS.md` covers repository contribution conventions and MyGo UI rules. Go verifies `go install` module downloads against the checksum database; pin `@vX.Y.Z` for reproducibility once releases are tagged.
 
 ### Native UI automation (development/e2e)
 

@@ -445,10 +445,23 @@ func envelopeSchema() map[string]any {
 	}
 }
 
-const skillGuide = `# sltk agent guide
+const skillGuide = `---
+name: sltk
+description: Generate Streamlabs TikTok LIVE stream keys and manage multiple accounts from the CLI.
+---
+
+# sltk agent guide
 
 sltk is a non-interactive-friendly CLI and GUI for generating StreamLabs
 TikTok stream keys and managing multiple accounts.
+
+## Before you start
+
+- Verify the binary: sltk version --json.
+- Inspect the contract: sltk help --json, sltk schema, and this guide.
+- Isolate state: pass --config-dir <dir> or set SLOBS_TIKTOK_CONFIG_DIR; never touch a real user's config or token files.
+- The CLI is headless. sltk gui requires a desktop session and exits 11 without one.
+- Never put tokens or stream keys in argv, logs, or output. Pass tokens via sltk auth add --token-file -; use --key-file or --redact for stream keys.
 
 ## Machine-readable contract
 
