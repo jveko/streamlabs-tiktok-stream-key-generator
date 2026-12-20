@@ -1,0 +1,191 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check tag matches mygo.json and buildinfo
+        run: |
+          version="$(jq -r .version mygo.json)"
+          test "${GITHUB_REF_NAME}" = "v${version}"
+          grep -q "^var Version = \"${version}\"$" internal/buildinfo/buildinfo.go
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go tool mygo vet .
+          go test -count=1 ./...
+          CGO_ENABLED=0 go test -count=1 ./...
+
+  draft:
+    name: Create draft release
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "$TAG" --generate-notes
+          fi
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: draft
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            platform: linux/amd64,linux/arm64
+            artifact: release-linux
+          - name: Windows
+            os: ubuntu-24.04
+            platform: windows/amd64
+            artifact: release-windows
+          - name: macOS
+            os: macos-latest
+            platform: darwin/universal
+            artifact: release-macos
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Install NSIS and zip
+        if: matrix.name == 'Windows'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis zip
+      - name: Stage release assets
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+
+          go tool mygo build -platform "$PLATFORM" -version "$version"
+
+          make_cli() {
+            local goos="$1" goarch="$2"
+            local dir bin dist_dir
+            dir="$(mktemp -d)"
+            dist_dir="$PWD/dist"
+            bin="sltk"
+            [ "$goos" = "windows" ] && bin="sltk.exe"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath \
+              -ldflags "-s -w -X github.com/jveko/streamlabs-tiktok-stream-key-generator/internal/buildinfo.Version=${version}" \
+              -o "$dir/$bin" ./cmd/sltk
+            cp LICENSE NOTICE "$dir/"
+            cp resources/MyGo-LICENSE.txt "$dir/MyGo-LICENSE.txt"
+            if [ "$goos" = "windows" ]; then
+              (cd "$dir" && zip -q -r "$dist_dir/sltk-${version}-${goos}-${goarch}.zip" sltk.exe LICENSE NOTICE MyGo-LICENSE.txt)
+            else
+              tar -C "$dir" -czf "$dist_dir/sltk-${version}-${goos}-${goarch}.tar.gz" sltk LICENSE NOTICE MyGo-LICENSE.txt
+            fi
+            rm -rf "$dir"
+          }
+
+          case "${{ matrix.name }}" in
+            Linux)
+              for arch in amd64 arm64; do
+                cp build/linux-${arch}/*.deb build/linux-${arch}/*.rpm build/linux-${arch}/*-linux-${arch}.tar.gz dist/
+                make_cli linux "$arch"
+              done
+              ;;
+            Windows)
+              cp build/windows-amd64/*-setup-*.exe dist/
+              make_cli windows amd64
+              ;;
+            macOS)
+              cp build/darwin-universal/*.dmg dist/
+              make_cli darwin amd64
+              make_cli darwin arm64
+              ;;
+          esac
+
+          ls -lh dist
+      - name: Upload release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: [draft, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: dist
+        run: |
+          checksums="$(mktemp)"
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > "$checksums"
+          mv "$checksums" SHA256SUMS
+          cat SHA256SUMS
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Upload assets and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

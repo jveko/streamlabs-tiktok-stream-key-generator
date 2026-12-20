@@ -1,0 +1,204 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: |
+          go vet ./...
+          go tool mygo vet .
+      - name: Test
+        run: |
+          go test -count=1 ./...
+          go test -race -count=1 . ./internal/auth/... ./internal/store/... ./internal/core/... ./internal/cli/...
+          CGO_ENABLED=0 go test -count=1 ./...
+      - name: Cross-compile checks
+        run: |
+          GOOS=windows GOARCH=amd64 go build -o /tmp/sltk.exe ./cmd/sltk
+          GOOS=linux GOARCH=arm64 go build ./...
+
+  cli-smoke:
+    name: CLI smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Exercise CLI against a throwaway config
+        run: |
+          config_dir="$(mktemp -d)"
+          export SLOBS_TIKTOK_CONFIG_DIR="$config_dir"
+          go build -o /tmp/sltk ./cmd/sltk
+          check() { /tmp/sltk "$@" | jq -e '.ok == true' > /dev/null; }
+          check version --json
+          check help --json
+          check skill --json
+          check accounts list --json
+          check doctor --json
+          rm -rf "$config_dir" /tmp/sltk
+
+  os-smoke:
+    name: OS smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Test
+        run: go test -count=1 ./...
+      - name: MyGo vet
+        run: go tool mygo vet .
+
+  e2e:
+    name: GUI e2e (Xvfb)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Install Linux GUI runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-1 xvfb
+      - name: Build e2e GUI and automation client
+        run: |
+          go build -tags e2e -o /tmp/sltk-gui .
+          go build -o /tmp/mygo-automation github.com/egoist/mygo/plugins/automation/cmd/mygo-automation
+      - name: Run headless GUI smoke
+        run: |
+          cat > /tmp/run-e2e.sh <<'SH'
+          set -euo pipefail
+          export MYGO_AUTOMATION="/tmp/sltk-e2e.sock"
+          CONF="$(mktemp -d)"
+          SLOBS_TIKTOK_CONFIG_DIR="$CONF" MYGO_GPU=0 /tmp/sltk-gui &
+          APP=$!
+          cleanup() {
+            kill "$APP" 2>/dev/null || true
+            wait "$APP" 2>/dev/null || true
+            rm -rf "$CONF" "$MYGO_AUTOMATION"
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 120); do
+            [ -S "$MYGO_AUTOMATION" ] && break
+            sleep 0.5
+          done
+          test -S "$MYGO_AUTOMATION"
+          /tmp/mygo-automation open --socket "$MYGO_AUTOMATION"
+          /tmp/mygo-automation snapshot -i | tee /tmp/sltk-e2e-snapshot.txt
+          grep -q "Sign in with browser" /tmp/sltk-e2e-snapshot.txt
+          /tmp/mygo-automation screenshot e2e-onboarding.png
+          test -s e2e-onboarding.png
+          SH
+          timeout 120 xvfb-run -a -s "-screen 0 1280x900x24" bash /tmp/run-e2e.sh
+      - name: Upload e2e screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-e2e-screenshot
+          path: e2e-onboarding.png
+          if-no-files-found: ignore
+          retention-days: 7
+
+  package:
+    name: Package (Linux)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build Linux desktop package
+        run: go tool mygo build -platform linux/amd64
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-package
+          path: |
+            build/linux-amd64/*.deb
+            build/linux-amd64/*.rpm
+            build/linux-amd64/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [verify, cli-smoke, os-smoke, e2e, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check required jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s\n' "$NEEDS" | jq -e '
+            .verify.result == "success" and
+            .["cli-smoke"].result == "success" and
+            .["os-smoke"].result == "success" and
+            (.["e2e"].result == "success" or .["e2e"].result == "skipped") and
+            (.["package"].result == "success" or .["package"].result == "skipped")
+          '
